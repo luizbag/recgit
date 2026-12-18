@@ -13,6 +13,10 @@ hand, see "Commits and the changelog" in the README.
 - Add --version and shell completion
 - Compare status with pull.remote
 
+### Bug fixes
+
+- **release:** Keep the tag message to 'Version X.Y.Z.'
+
 ### Performance
 
 - Read repo statuses in parallel
@@ -20,8 +24,9 @@ hand, see "Commits and the changelog" in the README.
 ### Documentation
 
 - Add a roadmap
+- Generate CHANGELOG.md from the commit history
 
-## [1] - 2026-12-18
+## [1.0.0] - 2026-12-18
 
 ### Features
 

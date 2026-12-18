@@ -157,9 +157,6 @@ The code is in `src/recgit`: `config.py` reads and checks `recgit.yaml`,
 
 Planned work is in [ROADMAP.md](ROADMAP.md).
 
-The version comes from git tags: a release tagged `v2` is version `2`, and
-commits after it get a development version like `3.dev4+g1234abc`.
-
 This project uses [git flow](https://github.com/petervanderdoes/gitflow-avh):
 work happens on `feature/*` branches started from `develop`.
 
@@ -195,14 +192,47 @@ Merge commits from git flow are always accepted.
 
 [CHANGELOG.md](CHANGELOG.md) is generated from these commits by
 [git-cliff](https://git-cliff.org), configured in `pyproject.toml`. Don't
-edit it by hand. When making a release, on the `release/*` branch before
-finishing it:
-
-```bash
-uv run git-cliff --tag v2 -o CHANGELOG.md
-git commit -am "docs: update changelog for v2"
-```
-
+edit it by hand: the release script updates it, and
 `uv run git-cliff -o CHANGELOG.md` refreshes the Unreleased section at any
 time. Commits from before this convention are placed by their commit ids in
 the git-cliff config.
+
+### Versions and releases
+
+recgit follows [semantic versioning](https://semver.org): releases are
+tagged `vMAJOR.MINOR.PATCH`, and the commits since the last release decide
+the next number:
+
+| Commits since the last release | Next version |
+|---|---|
+| any breaking change (`!`) | major: 1.4.2 → 2.0.0 |
+| at least one `feat` | minor: 1.4.2 → 1.5.0 |
+| anything else | patch: 1.4.2 → 1.4.3 |
+
+`uv run git-cliff --bumped-version` shows the next version. Between
+releases, `recgit --version` shows a development version such as
+`1.4.3.dev5+g1234abc`: 5 commits after 1.4.2. Only `vX.Y.Z` tags count, so
+the original `v1` tag is ignored; `v1.0.0` marks the same commit.
+
+To release, from a clean `develop` that is up to date with origin:
+
+```bash
+scripts/release           # suggests the version and asks before releasing
+scripts/release 1.5.0     # or choose the version yourself
+```
+
+It runs a git flow release: starts `release/X.Y.Z`, regenerates
+`CHANGELOG.md` and commits it, then finishes the release, which merges into
+`main`, tags `vX.Y.Z` and merges back into `develop`. It pushes nothing and
+prints the push command at the end.
+
+Each clone needs git flow set up with the `v` tag prefix once:
+
+```bash
+git flow init -d
+git config gitflow.prefix.versiontag v
+```
+
+The features released in 1.1.0 were committed before Conventional Commits,
+so git-cliff counts them as patches: release that one as
+`scripts/release 1.1.0`.

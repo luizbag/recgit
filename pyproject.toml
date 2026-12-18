@@ -20,10 +20,14 @@ recgit = "recgit:main"
 requires = ["hatchling", "hatch-vcs"]
 build-backend = "hatchling.build"
 
-# The version comes from the latest git tag (v1 -> 1). Commits after a tag
-# get a development version, e.g. 1.1.dev3+g1234abc.
+# The version comes from the latest vMAJOR.MINOR.PATCH tag (v1.2.0 ->
+# 1.2.0). Commits after a tag get a development version, e.g.
+# 1.2.1.dev3+g1234abc. Older tags like v1 are ignored.
 [tool.hatch.version]
 source = "vcs"
+
+[tool.hatch.version.raw-options]
+git_describe_command = ["git", "describe", "--dirty", "--tags", "--long", "--match", "v[0-9]*.[0-9]*.[0-9]*"]
 
 [tool.uv]
 # Rebuild the installed package when commits or tags change, so the
@@ -38,7 +42,8 @@ dev = [
 
 # CHANGELOG.md is generated from Conventional Commits by git-cliff:
 #   uv run git-cliff -o CHANGELOG.md                (Unreleased section)
-#   uv run git-cliff --tag v2 -o CHANGELOG.md       (before tagging v2)
+#   uv run git-cliff --bumped-version               (next version from the commits)
+#   scripts/release                                 (release it, see the README)
 [tool.git-cliff.changelog]
 header = """
 # Changelog
@@ -72,7 +77,8 @@ conventional_commits = true
 # can place them.
 filter_unconventional = false
 protect_breaking_commits = true
-tag_pattern = "v[0-9].*"
+# Only semantic version tags count as releases.
+tag_pattern = "^v[0-9]+\\.[0-9]+\\.[0-9]+$"
 sort_commits = "oldest"
 # The HTML comments only order the sections; they don't show.
 commit_parsers = [
