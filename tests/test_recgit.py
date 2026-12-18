@@ -1,0 +1,292 @@
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from recgit.cli import app
+from recgit.git import PullOutcome, find_repos, pull_all, repo_status
+
+
+@pytest.fixture(autouse=True)
+def isolated_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the user's git config (signing, hooks, pull.rebase...) out of the tests."""
+    config = tmp_path / "gitconfig"
+    config.write_text("[init]\n\tdefaultBranch = main\n[advice]\n\tdetachedHead = false\n")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    for var in ("AUTHOR", "COMMITTER"):
+        monkeypatch.setenv(f"GIT_{var}_NAME", "Test")
+        monkeypatch.setenv(f"GIT_{var}_EMAIL", "test@example.com")
+
+
+def run(cwd: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True
+    ).stdout
+
+
+class Origin:
+    """A bare origin with main and develop, and a working copy to push from."""
+
+    def __init__(self, base: Path) -> None:
+        self.bare = base / "origin.git"
+        self.seed = base / "seed"
+        run(base, "init", "--quiet", "--bare", str(self.bare))
+        run(base, "clone", "--quiet", str(self.bare), str(self.seed))
+        (self.seed / "f").write_text("a\n")
+        run(self.seed, "add", "f")
+        run(self.seed, "commit", "--quiet", "-m", "first")
+        run(self.seed, "push", "--quiet", "origin", "main", "main:develop")
+
+    def clone(self, dest: Path, branch: str = "main") -> Path:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        run(dest.parent, "clone", "--quiet", "--branch", branch, str(self.bare), str(dest))
+        return dest
+
+    def advance(self, commits: int = 2) -> None:
+        for i in range(commits):
+            run(self.seed, "commit", "--quiet", "--allow-empty", "-m", f"remote {i}")
+        run(self.seed, "push", "--quiet", "--force", "origin", "main", "main:develop")
+
+
+@pytest.fixture
+def origin(tmp_path: Path) -> Origin:
+    return Origin(tmp_path)
+
+
+@pytest.fixture
+def root(tmp_path: Path) -> Path:
+    path = tmp_path / "repos"
+    path.mkdir()
+    return path
+
+
+def outcome_of(root: Path, name: str, dry_run: bool = False):
+    results = {r.path.name: r for r in pull_all(find_repos(root), dry_run=dry_run)}
+    return results[name]
+
+
+# --- discovery ---------------------------------------------------------------
+
+
+def test_finds_nested_repos_and_skips_scratch_worktrees_and_node_modules(origin, root):
+    origin.clone(root / "top")
+    (root / "group").mkdir()
+    origin.clone(root / "group" / "nested")
+    origin.clone(root / "top" / "scratch" / "ignored")
+    (root / "top" / "node_modules").mkdir()
+    origin.clone(root / "top" / "node_modules" / "ignored")
+    (root / "top" / ".claude").mkdir()
+    run(root / "top", "worktree", "add", "--quiet", "-b", "wt", ".claude/worktrees/wt")
+
+    assert [p.relative_to(root).as_posix() for p in find_repos(root)] == ["group/nested", "top"]
+
+
+def test_finds_worktrees_outside_claude_folder(origin, root):
+    repo = origin.clone(root / "repo")
+    run(repo, "worktree", "add", "--quiet", "-b", "wt", str(root / "wt"))
+    assert {p.name for p in find_repos(root)} == {"repo", "wt"}
+
+
+# --- status ------------------------------------------------------------------
+
+
+def test_status_counts_changes_commits_and_stashes(origin, root):
+    repo = origin.clone(root / "repo")
+    (repo / "f").write_text("stash me\n")
+    run(repo, "stash", "--quiet")
+    run(repo, "commit", "--quiet", "--allow-empty", "-m", "local")
+    (repo / "g").write_text("staged\n")
+    run(repo, "add", "g")
+    (repo / "f").write_text("modified\n")
+    (repo / "new").write_text("untracked\n")
+    origin.advance(3)
+    run(repo, "fetch", "--quiet")
+
+    s = repo_status(repo)
+    assert (s.branch, s.upstream) == ("main", "origin/main")
+    assert (s.staged, s.modified, s.untracked, s.stashes) == (1, 1, 1, 1)
+    assert (s.ahead, s.behind) == (1, 3)
+    assert s.needs_attention
+
+
+def test_clean_repo_needs_no_attention(origin, root):
+    s = repo_status(origin.clone(root / "repo"))
+    assert not s.needs_attention
+
+
+def test_branch_without_upstream_needs_attention(origin, root):
+    repo = origin.clone(root / "repo")
+    run(repo, "checkout", "--quiet", "-b", "local-only")
+    s = repo_status(repo)
+    assert s.upstream is None and s.needs_attention
+
+
+# --- pull: the happy paths ---------------------------------------------------
+
+
+def test_pulls_main_that_is_behind(origin, root):
+    repo = origin.clone(root / "repo")
+    origin.advance(2)
+    result = outcome_of(root, "repo")
+    assert (result.outcome, result.commits) == (PullOutcome.PULLED, 2)
+    assert repo_status(repo).behind == 0
+    assert run(repo, "rev-parse", "HEAD") == run(origin.seed, "rev-parse", "HEAD")
+
+
+def test_pulls_develop_too(origin, root):
+    origin.clone(root / "repo", branch="develop")
+    origin.advance(1)
+    assert outcome_of(root, "repo").outcome is PullOutcome.PULLED
+
+
+def test_up_to_date(origin, root):
+    origin.clone(root / "repo")
+    assert outcome_of(root, "repo").outcome is PullOutcome.UP_TO_DATE
+
+
+def test_dry_run_changes_nothing(origin, root):
+    repo = origin.clone(root / "repo")
+    before = run(repo, "rev-parse", "HEAD")
+    origin.advance(2)
+    result = outcome_of(root, "repo", dry_run=True)
+    assert (result.outcome, result.commits) == (PullOutcome.WOULD_PULL, 2)
+    assert run(repo, "rev-parse", "HEAD") == before
+
+
+def test_fast_forwards_even_when_pull_rebase_is_set(origin, root):
+    repo = origin.clone(root / "repo")
+    run(repo, "config", "pull.rebase", "true")
+    origin.advance(1)
+    assert outcome_of(root, "repo").outcome is PullOutcome.PULLED
+
+
+# --- pull: every reason to skip ----------------------------------------------
+
+
+def skipped_because(root: Path, name: str) -> str:
+    result = outcome_of(root, name)
+    assert result.outcome is PullOutcome.SKIPPED
+    return result.detail
+
+
+def test_skips_other_branches(origin, root):
+    repo = origin.clone(root / "repo")
+    run(repo, "checkout", "--quiet", "-b", "feature/x")
+    origin.advance()
+    assert skipped_because(root, "repo") == "on feature/x, not main or develop"
+
+
+def test_skips_detached_head(origin, root):
+    repo = origin.clone(root / "repo")
+    run(repo, "checkout", "--quiet", "--detach")
+    assert skipped_because(root, "repo").startswith("on detached HEAD at ")
+
+
+def test_skips_modified_files(origin, root):
+    repo = origin.clone(root / "repo")
+    (repo / "f").write_text("changed\n")
+    origin.advance()
+    assert skipped_because(root, "repo") == "has changes to commit"
+    assert (repo / "f").read_text() == "changed\n"
+
+
+def test_skips_untracked_files(origin, root):
+    repo = origin.clone(root / "repo")
+    (repo / "new").write_text("x\n")
+    origin.advance()
+    assert skipped_because(root, "repo") == "has changes to commit"
+
+
+def test_skips_commits_to_push(origin, root):
+    repo = origin.clone(root / "repo")
+    run(repo, "commit", "--quiet", "--allow-empty", "-m", "local")
+    assert skipped_because(root, "repo") == "1 commit(s) to push"
+
+
+def test_skips_diverged(origin, root):
+    repo = origin.clone(root / "repo")
+    run(repo, "commit", "--quiet", "--allow-empty", "-m", "local")
+    origin.advance(2)
+    assert skipped_because(root, "repo") == "1 commit(s) to push, 2 to pull (diverged)"
+
+
+def test_skips_merge_in_progress_even_with_conflicts_resolved(origin, root):
+    repo = origin.clone(root / "repo")
+    run(repo, "checkout", "--quiet", "-b", "side")
+    (repo / "f").write_text("side\n")
+    run(repo, "commit", "--quiet", "-am", "side")
+    run(repo, "checkout", "--quiet", "main")
+    (repo / "f").write_text("main\n")
+    run(repo, "commit", "--quiet", "-am", "main")
+    subprocess.run(["git", "merge", "side"], cwd=repo, capture_output=True)
+    (repo / "f").write_text("resolved\n")
+    run(repo, "add", "f")
+    run(repo, "commit", "--quiet", "-m", "wip")  # leaves a clean tree...
+    run(repo, "update-ref", "MERGE_HEAD", "side")  # ...with the merge still marked open
+    assert skipped_because(root, "repo") == "operation in progress (MERGE_HEAD)"
+
+
+def test_skips_rebase_in_progress(origin, root):
+    repo = origin.clone(root / "repo")
+    git_dir = repo / ".git" / "rebase-merge"
+    git_dir.mkdir()
+    assert skipped_because(root, "repo") == "operation in progress (rebase-merge)"
+
+
+def test_skips_repo_without_origin(root):
+    repo = root / "repo"
+    repo.mkdir()
+    run(repo, "init", "--quiet")
+    run(repo, "commit", "--quiet", "--allow-empty", "-m", "x")
+    assert skipped_because(root, "repo") == "no origin remote"
+
+
+def test_skips_branch_tracking_another_remote(origin, root):
+    repo = origin.clone(root / "repo")
+    run(repo, "remote", "add", "fork", str(origin.bare))
+    run(repo, "fetch", "--quiet", "fork")
+    run(repo, "branch", "--quiet", "--set-upstream-to", "fork/main")
+    assert skipped_because(root, "repo") == "tracks fork/main, not origin/main"
+
+
+def test_skips_when_origin_has_no_such_branch(origin, root):
+    repo = origin.clone(root / "repo")
+    run(repo, "checkout", "--quiet", "-b", "develop-local")
+    run(repo, "branch", "--quiet", "-m", "develop-local", "main2")
+    result = pull_all([repo], branches=("main2",))[0]
+    assert (result.outcome, result.detail) == (PullOutcome.SKIPPED, "origin/main2 not found")
+
+
+# --- CLI ---------------------------------------------------------------------
+
+
+def test_cli_status_and_pull(origin, root):
+    origin.clone(root / "behind")
+    dirty = origin.clone(root / "dirty")
+    (dirty / "f").write_text("changed\n")
+    origin.advance(2)
+
+    runner = CliRunner()
+    result = runner.invoke(app, ["fetch", str(root)])
+    assert result.exit_code == 0, result.output
+    assert "2 to pull" in result.output and "1 modified" in result.output
+
+    result = runner.invoke(app, ["pull", "--dry-run", str(root)])
+    assert result.exit_code == 0, result.output
+    assert "would pull 2 commit(s)" in result.output
+    assert "skipped: has changes to commit" in result.output
+
+    result = runner.invoke(app, ["pull", str(root)])
+    assert result.exit_code == 0, result.output
+    assert "2 repos: 1 pulled, 0 up to date, 1 skipped." in result.output
+
+
+def test_cli_branch_option(origin, root):
+    repo = origin.clone(root / "repo")
+    run(repo, "checkout", "--quiet", "-b", "release")
+    result = CliRunner().invoke(app, ["pull", "-b", "release", str(root)])
+    assert "origin/release not found" in result.output

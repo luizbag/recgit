@@ -1,0 +1,251 @@
+"""Finding git repos under a folder, reading their status, and pulling them safely."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from enum import Enum
+from pathlib import Path
+
+# Folders never searched for repos.
+SKIP_DIR_NAMES = {"node_modules", "scratch"}
+# Claude's worktrees live under <repo>/.claude/worktrees.
+SKIP_DIR_SUFFIXES = (os.path.join(".claude", "worktrees"),)
+
+# Files in the git dir that mean an operation is half done.
+IN_PROGRESS_MARKERS = (
+    "MERGE_HEAD",
+    "rebase-merge",
+    "rebase-apply",
+    "CHERRY_PICK_HEAD",
+    "REVERT_HEAD",
+    "BISECT_LOG",
+)
+
+DEFAULT_PULL_BRANCHES = ("main", "develop")
+
+FETCH_WORKERS = 8
+
+
+class GitError(Exception):
+    """A git command failed; the message is the first line of its stderr."""
+
+
+def git(repo: Path, *args: str) -> str:
+    result = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        lines = result.stderr.strip().splitlines()
+        raise GitError(lines[0] if lines else f"git {args[0]} exited {result.returncode}")
+    return result.stdout.rstrip("\n")
+
+
+def find_repos(root: Path) -> list[Path]:
+    """Every folder under root with a .git entry (a directory for clones, a
+    file for worktrees), however deeply nested, skipping node_modules,
+    scratch folders and Claude's worktrees."""
+    repos = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        if ".git" in dirnames or ".git" in filenames:
+            repos.append(Path(dirpath))
+        dirnames[:] = [
+            d
+            for d in dirnames
+            if d != ".git"
+            and d not in SKIP_DIR_NAMES
+            and not os.path.join(dirpath, d).endswith(SKIP_DIR_SUFFIXES)
+        ]
+    return sorted(repos)
+
+
+@dataclass
+class RepoStatus:
+    path: Path
+    branch: str | None  # None when HEAD is detached
+    head: str  # short commit id
+    upstream: str | None
+    ahead: int = 0
+    behind: int = 0
+    staged: int = 0
+    modified: int = 0
+    untracked: int = 0
+    conflicted: int = 0
+    stashes: int = 0
+
+    @property
+    def has_changes(self) -> bool:
+        return bool(self.staged or self.modified or self.untracked or self.conflicted)
+
+    @property
+    def needs_attention(self) -> bool:
+        no_upstream = self.branch is not None and self.upstream is None
+        return bool(
+            self.has_changes or self.ahead or self.behind or self.stashes or no_upstream
+        )
+
+
+def repo_status(repo: Path) -> RepoStatus:
+    out = git(repo, "status", "--porcelain=v2", "--branch")
+    branch: str | None = None
+    head = ""
+    upstream: str | None = None
+    ahead = behind = staged = modified = untracked = conflicted = 0
+
+    for line in out.splitlines():
+        if line.startswith("# branch.oid "):
+            head = line.split()[2][:7]
+        elif line.startswith("# branch.head "):
+            name = line.split(" ", 2)[2]
+            branch = None if name == "(detached)" else name
+        elif line.startswith("# branch.upstream "):
+            upstream = line.split(" ", 2)[2]
+        elif line.startswith("# branch.ab "):
+            _, _, a, b = line.split()
+            ahead, behind = int(a), -int(b)
+        elif line.startswith(("1 ", "2 ")):
+            xy = line.split()[1]
+            staged += xy[0] != "."
+            modified += xy[1] != "."
+        elif line.startswith("u "):
+            conflicted += 1
+        elif line.startswith("? "):
+            untracked += 1
+
+    stash_list = git(repo, "stash", "list")
+    return RepoStatus(
+        path=repo,
+        branch=branch,
+        head=head,
+        upstream=upstream,
+        ahead=ahead,
+        behind=behind,
+        staged=staged,
+        modified=modified,
+        untracked=untracked,
+        conflicted=conflicted,
+        stashes=len(stash_list.splitlines()),
+    )
+
+
+def fetch_all(repos: list[Path], remote: str | None = None) -> dict[Path, str]:
+    """Fetch every repo in parallel. Worktrees share their main repo's
+    object store, so each shared git dir is fetched only once: fetching it
+    twice at the same time fails on a lock. Returns {repo: error} for the
+    fetches that failed."""
+    by_common_dir: dict[str, Path] = {}
+    for repo in repos:
+        try:
+            common = git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        except GitError:
+            common = str(repo)
+        by_common_dir.setdefault(common, repo)
+
+    args = ["fetch", "--quiet", "--prune"] + ([remote] if remote else [])
+
+    def fetch(repo: Path) -> tuple[Path, str | None]:
+        try:
+            git(repo, *args)
+            return repo, None
+        except GitError as e:
+            return repo, str(e)
+
+    with ThreadPoolExecutor(max_workers=FETCH_WORKERS) as pool:
+        results = pool.map(fetch, by_common_dir.values())
+    return {repo: err for repo, err in results if err}
+
+
+class PullOutcome(Enum):
+    PULLED = "pulled"
+    WOULD_PULL = "would pull"
+    UP_TO_DATE = "up to date"
+    SKIPPED = "skipped"
+    FAILED = "failed"
+
+
+@dataclass
+class PullResult:
+    path: Path
+    outcome: PullOutcome
+    detail: str = ""
+    commits: int = 0
+
+
+def pull_blocker(repo: Path, branches: tuple[str, ...]) -> str | None:
+    """Why this repo must not be pulled, judged without contacting the
+    remote, or None if it may be."""
+    status = repo_status(repo)
+    if status.branch not in branches:
+        current = status.branch or f"detached HEAD at {status.head}"
+        return f"on {current}, not {' or '.join(branches)}"
+
+    git_dir = Path(git(repo, "rev-parse", "--absolute-git-dir"))
+    for marker in IN_PROGRESS_MARKERS:
+        if (git_dir / marker).exists():
+            return f"operation in progress ({marker})"
+
+    if status.has_changes:
+        return "has changes to commit"
+
+    try:
+        git(repo, "remote", "get-url", "origin")
+    except GitError:
+        return "no origin remote"
+
+    expected = f"origin/{status.branch}"
+    if status.upstream is not None and status.upstream != expected:
+        return f"tracks {status.upstream}, not {expected}"
+
+    return None
+
+
+def fast_forward(repo: Path, dry_run: bool) -> PullResult:
+    """Fast-forward the current branch to origin/<branch>, after the repo
+    passed pull_blocker and origin was fetched. Never merges or rebases,
+    whatever pull.rebase says, and skips the repo if it has commits to push."""
+    branch = git(repo, "symbolic-ref", "--short", "HEAD")
+    target = f"origin/{branch}"
+    try:
+        git(repo, "rev-parse", "--verify", "--quiet", f"refs/remotes/{target}")
+    except GitError:
+        return PullResult(repo, PullOutcome.SKIPPED, f"{target} not found")
+
+    ahead, behind = map(int, git(repo, "rev-list", "--left-right", "--count", f"HEAD...{target}").split())
+    if ahead:
+        detail = f"{ahead} commit(s) to push"
+        if behind:
+            detail += f", {behind} to pull (diverged)"
+        return PullResult(repo, PullOutcome.SKIPPED, detail)
+    if not behind:
+        return PullResult(repo, PullOutcome.UP_TO_DATE)
+    if dry_run:
+        return PullResult(repo, PullOutcome.WOULD_PULL, commits=behind)
+    try:
+        git(repo, "merge", "--ff-only", "--quiet", target)
+    except GitError as e:
+        return PullResult(repo, PullOutcome.FAILED, str(e))
+    return PullResult(repo, PullOutcome.PULLED, commits=behind)
+
+
+def pull_all(
+    repos: list[Path],
+    branches: tuple[str, ...] = DEFAULT_PULL_BRANCHES,
+    dry_run: bool = False,
+) -> list[PullResult]:
+    blockers = {repo: pull_blocker(repo, branches) for repo in repos}
+    candidates = [repo for repo, reason in blockers.items() if reason is None]
+    fetch_errors = fetch_all(candidates, remote="origin")
+
+    results = []
+    for repo in repos:
+        if blockers[repo] is not None:
+            results.append(PullResult(repo, PullOutcome.SKIPPED, blockers[repo]))
+        elif repo in fetch_errors:
+            results.append(PullResult(repo, PullOutcome.FAILED, f"fetch failed: {fetch_errors[repo]}"))
+        else:
+            results.append(fast_forward(repo, dry_run))
+    return results
