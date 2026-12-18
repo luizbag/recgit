@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Annotated
 
@@ -8,8 +9,8 @@ from rich import box
 from rich.console import Console
 from rich.table import Table
 
+from recgit.config import CONFIG_FILE, TEMPLATE, Config, ConfigError, load_config
 from recgit.git import (
-    DEFAULT_PULL_BRANCHES,
     PullOutcome,
     RepoStatus,
     fetch_all,
@@ -36,8 +37,19 @@ RootArg = Annotated[
 ]
 
 
-def _repos_or_exit(root: Path) -> list[Path]:
-    repos = find_repos(root)
+def _config_or_exit(root: Path) -> Config:
+    try:
+        config = load_config(root)
+    except ConfigError as e:
+        console.print(f"[red]Invalid config:[/] {e}")
+        raise typer.Exit(2) from e
+    if config.path:
+        console.print(f"[dim]Using {config.path}[/]")
+    return config
+
+
+def _repos_or_exit(root: Path, config: Config) -> list[Path]:
+    repos = find_repos(root, config.scan)
     if not repos:
         console.print(f"No git repos found under {root}")
         raise typer.Exit()
@@ -101,7 +113,7 @@ def _notes(s: RepoStatus) -> str:
 
 
 def _show_status(root: Path, fetch: bool, show_all: bool) -> None:
-    repos = _repos_or_exit(root)
+    repos = _repos_or_exit(root, _config_or_exit(root))
 
     if fetch:
         with console.status(f"Fetching {len(repos)} repos..."):
@@ -170,23 +182,27 @@ def pull(
         typer.Option(
             "--branch",
             "-b",
-            help=f"Branch that may be pulled; repeat for several. Default: {', '.join(DEFAULT_PULL_BRANCHES)}.",
+            help="Branch that may be pulled; repeat for several. Overrides pull.branches in recgit.yaml (default: main, develop).",
         ),
     ] = None,
 ) -> None:
     """Fast-forward every repo from origin, when that is safe.
 
-    A repo is pulled only when it is on one of the allowed branches, has no
-    merge, rebase, cherry-pick, revert or bisect in progress, has nothing to
-    commit (untracked files included), has an origin remote that the branch
-    tracks (or tracks nothing), and has nothing to push. The update is a
-    fast-forward, never a merge commit or rebase.
+    A repo is pulled only when it isn't excluded in recgit.yaml, is on one of
+    the allowed branches, has no merge, rebase, cherry-pick, revert or bisect
+    in progress, has nothing to commit (untracked files included, unless
+    allowed), has the remote (origin by default) that the branch tracks or
+    tracks nothing, and has nothing to push. The update is a fast-forward,
+    never a merge commit or rebase.
     """
-    branches = tuple(branch) if branch else DEFAULT_PULL_BRANCHES
-    repos = _repos_or_exit(root)
+    config = _config_or_exit(root)
+    policy = config.pull
+    if branch:
+        policy = replace(policy, branches=tuple(branch))
+    repos = _repos_or_exit(root, config)
 
     with console.status("Checking and fetching repos..."):
-        results = pull_all(repos, branches=branches, dry_run=dry_run)
+        results = pull_all(repos, root, policy=policy, dry_run=dry_run)
 
     style = {
         PullOutcome.PULLED: "green",
@@ -219,3 +235,17 @@ def pull(
     console.print(summary + ".")
     if counts[PullOutcome.FAILED]:
         raise typer.Exit(1)
+
+
+@app.command()
+def init(
+    root: RootArg = Path("."),
+    force: Annotated[bool, typer.Option("--force", help="Overwrite an existing recgit.yaml.")] = False,
+) -> None:
+    """Write a recgit.yaml with every setting and its default, ready to edit."""
+    path = root / CONFIG_FILE
+    if path.exists() and not force:
+        console.print(f"[yellow]{path} already exists.[/] Use --force to overwrite it.")
+        raise typer.Exit(1)
+    path.write_text(TEMPLATE)
+    console.print(f"Wrote {path}")

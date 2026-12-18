@@ -7,6 +7,7 @@ import pytest
 from typer.testing import CliRunner
 
 from recgit.cli import app
+from recgit.config import PullConfig
 from recgit.git import PullOutcome, find_repos, pull_all, repo_status
 
 
@@ -64,8 +65,8 @@ def root(tmp_path: Path) -> Path:
     return path
 
 
-def outcome_of(root: Path, name: str, dry_run: bool = False):
-    results = {r.path.name: r for r in pull_all(find_repos(root), dry_run=dry_run)}
+def outcome_of(root: Path, name: str, dry_run: bool = False, policy: PullConfig = PullConfig()):
+    results = {r.path.name: r for r in pull_all(find_repos(root), root, policy, dry_run=dry_run)}
     return results[name]
 
 
@@ -198,7 +199,7 @@ def test_skips_untracked_files(origin, root):
     repo = origin.clone(root / "repo")
     (repo / "new").write_text("x\n")
     origin.advance()
-    assert skipped_because(root, "repo") == "has changes to commit"
+    assert skipped_because(root, "repo") == "has untracked files"
 
 
 def test_skips_commits_to_push(origin, root):
@@ -257,7 +258,7 @@ def test_skips_when_origin_has_no_such_branch(origin, root):
     repo = origin.clone(root / "repo")
     run(repo, "checkout", "--quiet", "-b", "develop-local")
     run(repo, "branch", "--quiet", "-m", "develop-local", "main2")
-    result = pull_all([repo], branches=("main2",))[0]
+    result = pull_all([repo], root, PullConfig(branches=("main2",)))[0]
     assert (result.outcome, result.detail) == (PullOutcome.SKIPPED, "origin/main2 not found")
 
 
@@ -334,3 +335,106 @@ def test_cli_branch_option(origin, root, cli):
     run(repo, "checkout", "--quiet", "-b", "release")
     result = cli("pull", "-b", "release", str(root))
     assert cells(result.output, "repo") == ["repo", "release", "skipped", "origin/release not found"]
+
+
+# --- recgit.yaml -------------------------------------------------------------
+
+from recgit.config import CONFIG_FILE, TEMPLATE, ScanConfig  # noqa: E402
+
+
+def names(root: Path, scan: ScanConfig) -> list[str]:
+    return [p.relative_to(root).as_posix() for p in find_repos(root, scan)]
+
+
+def test_max_depth_limits_how_deep_repos_are_found(origin, root):
+    origin.clone(root / "top")
+    origin.clone(root / "a" / "two")
+    origin.clone(root / "a" / "b" / "three")
+    assert names(root, ScanConfig(max_depth=1)) == ["top"]
+    assert names(root, ScanConfig(max_depth=2)) == ["a/two", "top"]
+    assert names(root, ScanConfig(max_depth=None)) == ["a/b/three", "a/two", "top"]
+
+
+def test_ignore_replaces_the_defaults(origin, root):
+    origin.clone(root / "scratch" / "kept")
+    origin.clone(root / "vendor" / "skipped")
+    origin.clone(root / "team" / "archive" / "old")
+    assert names(root, ScanConfig(ignore=("vendor", "team/archive"))) == ["scratch/kept"]
+
+
+def test_exclude_keeps_a_repo_from_being_pulled(origin, root):
+    origin.clone(root / "team" / "legacy")
+    origin.clone(root / "team" / "app")
+    origin.advance()
+    results = {r.path.name: r for r in pull_all(find_repos(root), root, PullConfig(exclude=("team/legacy",)))}
+    assert (results["legacy"].outcome, results["legacy"].detail) == (PullOutcome.SKIPPED, "excluded in recgit.yaml")
+    assert results["app"].outcome is PullOutcome.PULLED
+
+
+def test_allow_untracked(origin, root):
+    repo = origin.clone(root / "repo")
+    (repo / "notes.txt").write_text("mine\n")
+    origin.advance()
+    result = outcome_of(root, "repo", policy=PullConfig(allow_untracked=True))
+    assert result.outcome is PullOutcome.PULLED
+    assert (repo / "notes.txt").read_text() == "mine\n"
+
+
+def test_allow_untracked_still_blocks_modified_files(origin, root):
+    repo = origin.clone(root / "repo")
+    (repo / "f").write_text("changed\n")
+    assert skipped_because_with(root, "repo", PullConfig(allow_untracked=True)) == "has changes to commit"
+
+
+def test_custom_remote(origin, root):
+    repo = origin.clone(root / "repo")
+    run(repo, "remote", "rename", "origin", "upstream")
+    origin.advance(2)
+    assert skipped_because(root, "repo") == "no origin remote"
+    result = outcome_of(root, "repo", policy=PullConfig(remote="upstream"))
+    assert (result.outcome, result.commits) == (PullOutcome.PULLED, 2)
+
+
+def skipped_because_with(root: Path, name: str, policy: PullConfig) -> str:
+    result = outcome_of(root, name, policy=policy)
+    assert result.outcome is PullOutcome.SKIPPED
+    return result.detail
+
+
+def test_cli_reads_config_and_branch_flag_overrides_it(origin, root, cli):
+    repo = origin.clone(root / "repo", branch="develop")
+    origin.clone(root / "deep" / "er" / "hidden")
+    (root / CONFIG_FILE).write_text("scan:\n  max_depth: 2\npull:\n  branches: [main]\n")
+    origin.advance()
+
+    result = cli("pull", "--dry-run", str(root))
+    assert result.exit_code == 0, result.output
+    assert f"Using {root / CONFIG_FILE}" in result.output
+    assert "hidden" not in result.output
+    assert cells(result.output, "repo")[2:] == ["skipped", "on develop, not main"]
+
+    result = cli("pull", "--dry-run", "-b", "develop", str(root))
+    assert cells(result.output, "repo")[2] == "would pull 2"
+    assert run(repo, "rev-parse", "HEAD") != run(origin.seed, "rev-parse", "HEAD")
+
+
+def test_cli_rejects_invalid_config(root, cli):
+    (root / CONFIG_FILE).write_text("scan:\n  depth: 2\n")
+    for command in ("status", "pull"):
+        result = cli(command, str(root))
+        assert result.exit_code == 2
+        assert "unknown setting scan.depth" in result.output
+
+
+def test_cli_init_writes_template_and_refuses_to_overwrite(root, cli):
+    result = cli("init", str(root))
+    assert result.exit_code == 0, result.output
+    assert (root / CONFIG_FILE).read_text() == TEMPLATE
+
+    (root / CONFIG_FILE).write_text("pull:\n  branches: [main]\n")
+    result = cli("init", str(root))
+    assert result.exit_code == 1 and "already exists" in result.output
+    assert (root / CONFIG_FILE).read_text() == "pull:\n  branches: [main]\n"
+
+    assert cli("init", "--force", str(root)).exit_code == 0
+    assert (root / CONFIG_FILE).read_text() == TEMPLATE

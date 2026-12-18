@@ -9,10 +9,7 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
-# Folders never searched for repos.
-SKIP_DIR_NAMES = {"node_modules", "scratch"}
-# Claude's worktrees live under <repo>/.claude/worktrees.
-SKIP_DIR_SUFFIXES = (os.path.join(".claude", "worktrees"),)
+from recgit.config import PullConfig, ScanConfig, matches_any
 
 # Files in the git dir that mean an operation is half done.
 IN_PROGRESS_MARKERS = (
@@ -23,8 +20,6 @@ IN_PROGRESS_MARKERS = (
     "REVERT_HEAD",
     "BISECT_LOG",
 )
-
-DEFAULT_PULL_BRANCHES = ("main", "develop")
 
 FETCH_WORKERS = 8
 
@@ -45,20 +40,28 @@ def git(repo: Path, *args: str) -> str:
     return result.stdout.rstrip("\n")
 
 
-def find_repos(root: Path) -> list[Path]:
+def relative(path: Path, root: Path) -> str:
+    """path relative to root with / separators, "." for root itself."""
+    return path.relative_to(root).as_posix()
+
+
+def find_repos(root: Path, scan: ScanConfig = ScanConfig()) -> list[Path]:
     """Every folder under root with a .git entry (a directory for clones, a
-    file for worktrees), however deeply nested, skipping node_modules,
-    scratch folders and Claude's worktrees."""
+    file for worktrees), down to scan.max_depth and skipping folders that
+    match scan.ignore."""
     repos = []
     for dirpath, dirnames, filenames in os.walk(root):
+        here = Path(dirpath)
         if ".git" in dirnames or ".git" in filenames:
-            repos.append(Path(dirpath))
+            repos.append(here)
+        depth = len(here.relative_to(root).parts)
+        if scan.max_depth is not None and depth >= scan.max_depth:
+            dirnames[:] = []
+            continue
         dirnames[:] = [
             d
             for d in dirnames
-            if d != ".git"
-            and d not in SKIP_DIR_NAMES
-            and not os.path.join(dirpath, d).endswith(SKIP_DIR_SUFFIXES)
+            if d != ".git" and not matches_any(relative(here / d, root), scan.ignore)
         ]
     return sorted(repos)
 
@@ -176,40 +179,42 @@ class PullResult:
     branch: str | None = None  # None when HEAD is detached
 
 
-def pull_blocker(repo: Path, branches: tuple[str, ...], status: RepoStatus | None = None) -> str | None:
+def pull_blocker(repo: Path, policy: PullConfig, status: RepoStatus | None = None) -> str | None:
     """Why this repo must not be pulled, judged without contacting the
     remote, or None if it may be."""
     status = status or repo_status(repo)
-    if status.branch not in branches:
+    if status.branch not in policy.branches:
         current = status.branch or f"detached HEAD at {status.head}"
-        return f"on {current}, not {' or '.join(branches)}"
+        return f"on {current}, not {' or '.join(policy.branches)}"
 
     git_dir = Path(git(repo, "rev-parse", "--absolute-git-dir"))
     for marker in IN_PROGRESS_MARKERS:
         if (git_dir / marker).exists():
             return f"operation in progress ({marker})"
 
-    if status.has_changes:
+    if status.staged or status.modified or status.conflicted:
         return "has changes to commit"
+    if status.untracked and not policy.allow_untracked:
+        return "has untracked files"
 
     try:
-        git(repo, "remote", "get-url", "origin")
+        git(repo, "remote", "get-url", policy.remote)
     except GitError:
-        return "no origin remote"
+        return f"no {policy.remote} remote"
 
-    expected = f"origin/{status.branch}"
+    expected = f"{policy.remote}/{status.branch}"
     if status.upstream is not None and status.upstream != expected:
         return f"tracks {status.upstream}, not {expected}"
 
     return None
 
 
-def fast_forward(repo: Path, dry_run: bool) -> PullResult:
-    """Fast-forward the current branch to origin/<branch>, after the repo
-    passed pull_blocker and origin was fetched. Never merges or rebases,
+def fast_forward(repo: Path, remote: str, dry_run: bool) -> PullResult:
+    """Fast-forward the current branch to <remote>/<branch>, after the repo
+    passed pull_blocker and the remote was fetched. Never merges or rebases,
     whatever pull.rebase says, and skips the repo if it has commits to push."""
     branch = git(repo, "symbolic-ref", "--short", "HEAD")
-    target = f"origin/{branch}"
+    target = f"{remote}/{branch}"
     try:
         git(repo, "rev-parse", "--verify", "--quiet", f"refs/remotes/{target}")
     except GitError:
@@ -234,13 +239,19 @@ def fast_forward(repo: Path, dry_run: bool) -> PullResult:
 
 def pull_all(
     repos: list[Path],
-    branches: tuple[str, ...] = DEFAULT_PULL_BRANCHES,
+    root: Path,
+    policy: PullConfig = PullConfig(),
     dry_run: bool = False,
 ) -> list[PullResult]:
     statuses = {repo: repo_status(repo) for repo in repos}
-    blockers = {repo: pull_blocker(repo, branches, statuses[repo]) for repo in repos}
+    blockers = {
+        repo: "excluded in recgit.yaml"
+        if matches_any(relative(repo, root), policy.exclude)
+        else pull_blocker(repo, policy, statuses[repo])
+        for repo in repos
+    }
     candidates = [repo for repo, reason in blockers.items() if reason is None]
-    fetch_errors = fetch_all(candidates, remote="origin")
+    fetch_errors = fetch_all(candidates, remote=policy.remote)
 
     results = []
     for repo in repos:
@@ -249,6 +260,6 @@ def pull_all(
         elif repo in fetch_errors:
             results.append(PullResult(repo, PullOutcome.FAILED, f"fetch failed: {fetch_errors[repo]}"))
         else:
-            results.append(fast_forward(repo, dry_run))
+            results.append(fast_forward(repo, policy.remote, dry_run))
         results[-1].branch = statuses[repo].branch
     return results

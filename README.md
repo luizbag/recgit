@@ -30,6 +30,7 @@ recgit fetch --all         # also list repos that are clean and in sync
 recgit pull --dry-run      # show what pull would do, change nothing
 recgit pull                # fast-forward the repos it is safe to update
 recgit pull -b main -b release   # choose which branches may be pulled
+recgit init                # write a recgit.yaml to customise the folder
 ```
 
 `recgit --help` and `recgit <command> --help` list every option.
@@ -58,14 +59,17 @@ and only once per repo when several worktrees share it.
 ### `pull`
 
 `pull` fetches origin and fast-forwards a repo only when all of these hold.
-Otherwise it skips the repo and says why.
+Otherwise it skips the repo and says why. The parts in brackets can be
+changed in [`recgit.yaml`](#configuration-recgityaml).
 
-- It is on `main` or `develop` (change this with `-b`). A detached HEAD is
-  skipped.
+- It isn't listed in `pull.exclude`.
+- It is on `main` or `develop` (`pull.branches`, or `-b` on the command
+  line). A detached HEAD is skipped.
 - No merge, rebase, cherry-pick, revert or bisect is in progress.
-- There is nothing to commit, untracked files included.
-- It has an `origin` remote, and the branch tracks `origin/<branch>` or
-  tracks nothing.
+- There is nothing to commit: no staged, modified or conflicted files, and
+  no untracked files (unless `pull.allow_untracked` is on).
+- It has an `origin` remote (`pull.remote`), and the branch tracks
+  `origin/<branch>` or tracks nothing.
 - There is nothing to push. This is checked after fetching, so a branch that
   has diverged from origin is skipped too.
 
@@ -76,11 +80,50 @@ submodules or reinstall dependencies.
 ### What gets scanned
 
 Any folder with a `.git` entry is a repo, including worktrees and repos
-nested inside other repos. These folders are never searched:
+nested inside other repos, at any depth. By default these folders are never
+searched: `node_modules`, `scratch`, and `.claude/worktrees` anywhere.
 
-- `node_modules`
-- `scratch`
-- `.claude/worktrees`
+## Configuration: `recgit.yaml`
+
+recgit looks for a `recgit.yaml` in the folder it scans. Without one it uses
+the defaults. `recgit init` writes the file with every setting, its default
+and a comment explaining it:
+
+```yaml
+scan:
+  max_depth: null        # how deep to look; a repo directly inside is depth 1
+  ignore:                # folders never searched
+    - node_modules
+    - scratch
+    - "**/.claude/worktrees"
+
+pull:
+  branches: [main, develop]   # branches pull may update (-b overrides)
+  remote: origin              # remote to fast-forward from
+  allow_untracked: false      # pull repos that have untracked files
+  exclude: []                 # repos pull never updates
+```
+
+Every setting is optional; leave out what you don't want to change.
+
+Patterns in `scan.ignore` and `pull.exclude` work the same way:
+
+- A plain name, like `node_modules` or `legacy-*`, matches a folder of that
+  name at any depth.
+- A path, like `clients/archive`, is relative to the folder holding
+  `recgit.yaml`.
+- `**/` in front, like `**/.claude/worktrees`, matches that path at any
+  depth.
+
+Setting `scan.ignore` replaces the defaults, so keep the ones you still
+want.
+
+Some checks can't be turned off: recgit never pulls a repo with staged,
+modified or conflicted files, an operation in progress, or commits to push,
+and never does anything but fast-forward.
+
+A typo or a wrong type, such as `max_depth: two`, stops recgit with a message
+naming the setting, rather than being silently ignored.
 
 ## Development
 
@@ -92,8 +135,9 @@ uv run pytest         # run the tests
 The tests build throwaway repos in a temporary folder and keep your own git
 config out of them.
 
-The code is in `src/recgit`: `git.py` finds repos, reads their status and
-does the safe pull, and `cli.py` defines the commands and tables.
+The code is in `src/recgit`: `config.py` reads and checks `recgit.yaml`,
+`git.py` finds repos, reads their status and does the safe pull, and
+`cli.py` defines the commands and tables.
 
 This project uses [git flow](https://github.com/petervanderdoes/gitflow-avh):
 work happens on `feature/*` branches started from `develop`.
