@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Annotated
 
@@ -23,9 +24,31 @@ from recgit.git import (
 app = typer.Typer(
     help="Check and update every git repo under a folder, recursively.",
     no_args_is_help=True,
-    add_completion=False,
 )
 console = Console(highlight=False)
+
+
+def _version() -> str:
+    try:
+        return version("recgit")
+    except PackageNotFoundError:
+        return "unknown"
+
+
+def _print_version(value: bool) -> None:
+    if value:
+        console.print(f"recgit {_version()}")
+        raise typer.Exit()
+
+
+@app.callback()
+def _main(
+    show_version: Annotated[
+        bool,
+        typer.Option("--version", "-V", callback=_print_version, is_eager=True, help="Show the version and exit."),
+    ] = False,
+) -> None:
+    pass
 
 TimeoutOpt = Annotated[
     float,

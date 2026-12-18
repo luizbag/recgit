@@ -1,7 +1,7 @@
 [project]
 name = "recgit"
-version = "0.1.0"
-description = "Add your description here"
+dynamic = ["version"]
+description = "Check and update every git repo under a folder, recursively."
 readme = "README.md"
 authors = [
     { name = "Luiz Gavioli", email = "428691+luizbag@users.noreply.github.com" }
@@ -17,8 +17,18 @@ dependencies = [
 recgit = "recgit:main"
 
 [build-system]
-requires = ["uv_build>=0.13.7,<0.14.0"]
-build-backend = "uv_build"
+requires = ["hatchling", "hatch-vcs"]
+build-backend = "hatchling.build"
+
+# The version comes from the latest git tag (v1 -> 1). Commits after a tag
+# get a development version, e.g. 1.1.dev3+g1234abc.
+[tool.hatch.version]
+source = "vcs"
+
+[tool.uv]
+# Rebuild the installed package when commits or tags change, so the
+# version stays current.
+cache-keys = [{ file = "pyproject.toml" }, { git = { commit = true, tags = true } }]
 
 [dependency-groups]
 dev = [

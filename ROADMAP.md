@@ -30,7 +30,7 @@ Make what exists dependable before adding more.
   *Done when:* `recgit status` on 100 repos is several times faster, and the
   output is unchanged.
 
-- [ ] **`--version` and shell completion** (S)
+- [x] **`--version` and shell completion** (S)
   `recgit --version` prints the version, taken from the git tag. Turn on
   Typer's completion so `recgit --install-completion` works for bash and
   zsh.

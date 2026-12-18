@@ -33,7 +33,11 @@ recgit pull -b main -b release   # choose which branches may be pulled
 recgit init                # write a recgit.yaml to customise the folder
 ```
 
-`recgit --help` and `recgit <command> --help` list every option.
+`recgit --help` and `recgit <command> --help` list every option, and
+`recgit --version` shows the version.
+
+For tab completion of commands and options, run `recgit --install-completion`
+once; it supports bash, zsh, fish and PowerShell.
 
 ### `status` and `fetch`
 
@@ -146,6 +150,9 @@ The code is in `src/recgit`: `config.py` reads and checks `recgit.yaml`,
 `cli.py` defines the commands and tables.
 
 Planned work is in [ROADMAP.md](ROADMAP.md).
+
+The version comes from git tags: a release tagged `v2` is version `2`, and
+commits after it get a development version like `3.dev4+g1234abc`.
 
 This project uses [git flow](https://github.com/petervanderdoes/gitflow-avh):
 work happens on `feature/*` branches started from `develop`.

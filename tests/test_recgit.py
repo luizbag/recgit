@@ -501,3 +501,21 @@ def test_failed_fetch_is_a_failed_row_in_pull(origin, root, cli):
     result = cli("pull", "-t", "1", str(root))
     assert result.exit_code == 1
     assert cells(result.output, "stuck")[2:] == ["failed", "fetch failed: timed out after 1s"]
+
+
+# --- version and completion -----------------------------------------------------
+
+
+def test_version(cli):
+    from importlib.metadata import version
+
+    for flag in ("--version", "-V"):
+        result = cli(flag)
+        assert result.exit_code == 0, result.output
+        assert result.output.strip() == f"recgit {version('recgit')}"
+
+
+def test_shell_completion_script(cli):
+    result = cli("--show-completion", "zsh")
+    assert result.exit_code == 0, result.output
+    assert "complete_zsh" in result.output
