@@ -74,7 +74,12 @@ git flow release start "$version"
 uv run --quiet git-cliff --tag "v$version" -o CHANGELOG.md
 git add CHANGELOG.md
 git commit --quiet -m "docs: update changelog for v$version"
-git flow release finish -m "Version $version." "$version"
+# The tag message goes through a file: git flow AVH appends the tag name to
+# a message given with -m.
+tagmsg="$(git rev-parse --absolute-git-dir)/RELEASE_TAGMSG"
+echo "Version $version." > "$tagmsg"
+git flow release finish -f "$tagmsg" "$version"
+rm -f "$tagmsg"
 
 echo
 echo "Released v$version. To publish it:"
