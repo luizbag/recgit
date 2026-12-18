@@ -35,6 +35,10 @@ scan:
     - scratch
     - "**/.claude/worktrees"
 
+  # Folders to search. Leave empty to search everything not ignored. Hidden
+  # folders (names starting with .) are skipped unless listed here.
+  include: []
+
 pull:
   # Branches `recgit pull` may update. `recgit pull -b NAME` overrides this.
   branches: [main, develop]
@@ -160,6 +164,7 @@ def resolve_pull_policy(
 class ScanConfig:
     max_depth: int | None = None
     ignore: tuple[str, ...] = DEFAULT_IGNORE
+    include: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -294,6 +299,7 @@ def _leaf_sources(global_raw: dict[str, Any] | None, folder_raw: dict[str, Any] 
 KNOWN_LEAVES = (
     "scan.max_depth",
     "scan.ignore",
+    "scan.include",
     "pull.branches",
     "pull.remote",
     "pull.allow_untracked",
@@ -329,7 +335,7 @@ def load_config(root: Path, global_path: Path | None = None) -> Config:
 
     try:
         top = _section(merged_raw, "", {"scan", "pull", "repos", "overrides", "hooks", "post_pull", "post_pull_hooks"})
-        scan = _section(top.get("scan"), "scan", {"max_depth", "ignore"})
+        scan = _section(top.get("scan"), "scan", {"max_depth", "ignore", "include"})
         pull = _section(top.get("pull"), "pull", {"branches", "remote", "allow_untracked", "exclude", "hooks", "submodules"})
         repos_raw = top.get("repos", top.get("overrides"))
         repos = _repo_overrides(repos_raw)
@@ -341,6 +347,7 @@ def load_config(root: Path, global_path: Path | None = None) -> Config:
             scan=ScanConfig(
                 max_depth=_max_depth(scan.get("max_depth")),
                 ignore=_strings(scan, "ignore", "scan.ignore", DEFAULT_IGNORE),
+                include=_strings(scan, "include", "scan.include", ()),
             ),
             pull=PullConfig(
                 branches=_strings(pull, "branches", "pull.branches", DEFAULT_PULL_BRANCHES, non_empty=True),

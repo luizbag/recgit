@@ -97,7 +97,7 @@ Make what exists dependable before adding more.
   *Done when:* a repo with submodules has them at the right commits after
   `recgit pull`.
 
-- [ ] **`scan.include` and hidden folders** (M)
+- [x] **`scan.include` and hidden folders** (M)
   An `include:` list in `recgit.yaml` limits scanning to matching folders
   (the inverse of `ignore`), so recgit only looks where you want it.
   By default, folders whose name starts with `.` (other than `.git`) are

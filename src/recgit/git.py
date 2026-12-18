@@ -134,6 +134,24 @@ def _is_git_repo(path: Path) -> bool:
     return True
 
 
+def _include_covers(path: str, patterns: tuple[str, ...]) -> bool:
+    """Whether an include pattern covers a path, or one of its ancestors."""
+    if matches_any(path, patterns):
+        return True
+    parts = path.split("/")
+    for i in range(1, len(parts)):
+        ancestor = "/".join(parts[:i])
+        if matches_any(ancestor, patterns):
+            return True
+    for pattern in patterns:
+        # Descendants of a covered path are covered so we can descend into it.
+        if pattern.startswith(path + "/"):
+            return True
+        if pattern.startswith("**/") and pattern[3:].startswith(path + "/"):
+            return True
+    return False
+
+
 def find_repos(root: Path, scan: ScanConfig = ScanConfig()) -> list[Path]:
     """Every folder under root with a .git entry (a directory for clones, a
     file for worktrees), down to scan.max_depth and skipping folders that
@@ -147,11 +165,23 @@ def find_repos(root: Path, scan: ScanConfig = ScanConfig()) -> list[Path]:
         if scan.max_depth is not None and depth >= scan.max_depth:
             dirnames[:] = []
             continue
-        dirnames[:] = [
-            d
-            for d in dirnames
-            if d != ".git" and not matches_any(relative(here / d, root), scan.ignore)
-        ]
+        filtered: list[str] = []
+        for d in dirnames:
+            if d == ".git":
+                continue
+            child_rel = relative(here / d, root)
+            if matches_any(child_rel, scan.ignore):
+                continue
+            # Hidden folders are skipped by default, unless an include pattern
+            # explicitly covers them.
+            if d.startswith(".") and not (
+                scan.include and _include_covers(child_rel, scan.include)
+            ):
+                continue
+            filtered.append(d)
+        dirnames[:] = filtered
+    if scan.include:
+        repos = [repo for repo in repos if _include_covers(relative(repo, root), scan.include)]
     return sorted(repos)
 
 

@@ -208,6 +208,7 @@ scan:
     - node_modules
     - scratch
     - "**/.claude/worktrees"
+  include: []            # folders to search; empty means everything not ignored
 
 pull:
   branches: [main, develop]   # branches pull may update (-b overrides)
