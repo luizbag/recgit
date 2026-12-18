@@ -4,7 +4,7 @@ All notable changes to recgit, newest first. This file is generated from
 the commit history by [git-cliff](https://git-cliff.org): don't edit it by
 hand, see "Commits and the changelog" in the README.
 
-## [Unreleased]
+## [1.1.0] - 2026-12-18
 
 ### Features
 
@@ -25,6 +25,7 @@ hand, see "Commits and the changelog" in the README.
 
 - Add a roadmap
 - Generate CHANGELOG.md from the commit history
+- Document semantic versioning and the release script
 
 ## [1.0.0] - 2026-12-18
 
