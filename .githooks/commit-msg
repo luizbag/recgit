@@ -1,0 +1,33 @@
+#!/bin/sh
+# Reject commit messages that don't follow Conventional Commits
+# (https://www.conventionalcommits.org), which CHANGELOG.md is generated from.
+# Enable once per clone with: git config core.hooksPath .githooks
+
+types='feat|fix|perf|refactor|docs|test|build|ci|chore|style|revert'
+
+# The subject is the first line that isn't a comment.
+subject=$(grep -v '^#' "$1" | sed -n '/[^[:space:]]/{p;q;}')
+
+case "$subject" in
+  # Commits git and git flow write themselves, and fixups for autosquash.
+  "Merge "* | "Revert \""* | "fixup! "* | "squash! "* | "amend! "*) exit 0 ;;
+esac
+
+if printf '%s\n' "$subject" | grep -Eq "^($types)(\([a-z0-9._/-]+\))?!?: [^ ]"; then
+  exit 0
+fi
+
+cat >&2 <<EOF
+Commit message doesn't follow Conventional Commits:
+
+    $subject
+
+Write it as:  <type>(<optional scope>)!: <summary>
+Types:        ${types}
+Examples:     feat: add recgit prune
+              fix(pull): skip repos with a rebase in progress
+              feat!: rename pull.remote to pull.from    (! = breaking change)
+
+The message was not lost: git commit -e -F .git/COMMIT_EDITMSG
+EOF
+exit 1
