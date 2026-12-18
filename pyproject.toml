@@ -32,5 +32,69 @@ cache-keys = [{ file = "pyproject.toml" }, { git = { commit = true, tags = true 
 
 [dependency-groups]
 dev = [
+    "git-cliff>=2.14.2",
     "pytest>=9.2.0",
+]
+
+# CHANGELOG.md is generated from Conventional Commits by git-cliff:
+#   uv run git-cliff -o CHANGELOG.md                (Unreleased section)
+#   uv run git-cliff --tag v2 -o CHANGELOG.md       (before tagging v2)
+[tool.git-cliff.changelog]
+header = """
+# Changelog
+
+All notable changes to recgit, newest first. This file is generated from
+the commit history by [git-cliff](https://git-cliff.org): don't edit it by
+hand, see "Commits and the changelog" in the README.
+"""
+body = """
+{% if version -%}
+## [{{ version | trim_start_matches(pat="v") }}] - {{ timestamp | date(format="%Y-%m-%d") }}
+{% else -%}
+## [Unreleased]
+{% endif -%}
+{% for group, commits in commits | group_by(attribute="group") %}
+### {{ group | striptags | trim }}
+
+{% for commit in commits -%}
+- {% if commit.breaking %}**Breaking:** {% endif %}\
+{% if commit.scope %}**{{ commit.scope }}:** {% endif %}\
+{{ commit.message | split(pat="\n") | first | trim | upper_first }}
+{% endfor -%}
+{% endfor %}
+"""
+trim = false
+footer = ""
+
+[tool.git-cliff.git]
+conventional_commits = true
+# Keep the commits from before Conventional Commits, so the mapping below
+# can place them.
+filter_unconventional = false
+protect_breaking_commits = true
+tag_pattern = "v[0-9].*"
+sort_commits = "oldest"
+# The HTML comments only order the sections; they don't show.
+commit_parsers = [
+  # Commits from before Conventional Commits were adopted.
+  { sha = "bdd389fd78ac02ee81bcf9ef7cc254f923d36588", group = "<!-- 0 -->Features" },
+  { sha = "a63934068189596e546c48b790f1a0c82e1f5219", group = "<!-- 0 -->Features" },
+  { sha = "e980370650dc60f7286b43f34a7ec8f6fec7aa4b", group = "<!-- 3 -->Documentation" },
+  { sha = "1696e6b9ef6964272587339b6c9e67f79eb9312c", group = "<!-- 0 -->Features" },
+  { sha = "fae3b033d930a9e7b888d589f053f0da2381a3c6", group = "<!-- 3 -->Documentation" },
+  { sha = "4b0752c7a1cdc02de91a86fe470c4b750a24d677", group = "<!-- 0 -->Features" },
+  { sha = "fdbc885c999aa0085071dff11c3905b77f308729", group = "<!-- 2 -->Performance" },
+  { sha = "8d720cfbe660359cb762db7f80de30055361bc21", group = "<!-- 0 -->Features" },
+  { sha = "9b10381f6d9acd779f2d7ba41f0cd71e7944f8cb", group = "<!-- 0 -->Features" },
+  # Conventional Commits. Tests, CI, build, chores and style changes don't
+  # appear, unless marked as breaking.
+  { message = "^Merge ", skip = true },
+  { message = "^feat", group = "<!-- 0 -->Features" },
+  { message = "^fix", group = "<!-- 1 -->Bug fixes" },
+  { message = "^perf", group = "<!-- 2 -->Performance" },
+  { message = "^docs", group = "<!-- 3 -->Documentation" },
+  { message = "^refactor", group = "<!-- 4 -->Refactoring" },
+  { message = "^revert", group = "<!-- 5 -->Reverts" },
+  { message = "^(test|build|ci|chore|style)(\\(.*\\))?!:", group = "<!-- 6 -->Other changes" },
+  { message = ".*", skip = true },
 ]
