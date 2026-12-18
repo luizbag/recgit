@@ -91,7 +91,7 @@ Make what exists dependable before adding more.
   *Done when:* the precedence is documented and tested, and
   `recgit config` shows the settings in effect and where each came from.
 
-- [ ] **Submodule updates** (S)
+- [x] **Submodule updates** (S)
   An opt-in `pull.submodules: true` runs `git submodule update --init
   --recursive` after a successful fast-forward.
   *Done when:* a repo with submodules has them at the right commits after

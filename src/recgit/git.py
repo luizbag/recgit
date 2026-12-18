@@ -337,6 +337,7 @@ class PullResult:
     override: str | None = None  # matched per-repo override pattern, if any
     applied: tuple[str, ...] = ()  # pull settings the override changed
     hook_error: str | None = None  # post-pull hook failure, if any
+    submodule_error: str | None = None  # submodule update failure, if any
 
     @property
     def hook(self) -> str | None:
@@ -345,6 +346,10 @@ class PullResult:
     @property
     def hooks_failed(self) -> bool:
         return self.hook_error is not None
+
+    @property
+    def submodules_failed(self) -> bool:
+        return self.submodule_error is not None
 
 
 def pull_blocker(repo: Path, policy: PullConfig, status: RepoStatus | None = None) -> str | None:
@@ -377,7 +382,7 @@ def pull_blocker(repo: Path, policy: PullConfig, status: RepoStatus | None = Non
     return None
 
 
-def fast_forward(repo: Path, remote: str, dry_run: bool, hooks: tuple[Any, ...] = ()) -> PullResult:
+def fast_forward(repo: Path, remote: str, dry_run: bool, hooks: tuple[Any, ...] = (), submodules: bool = False) -> PullResult:
     """Fast-forward the current branch to <remote>/<branch>, after the repo
     passed pull_blocker and the remote was fetched. Never merges or rebases,
     whatever pull.rebase says, and skips the repo if it has commits to push."""
@@ -407,6 +412,13 @@ def fast_forward(repo: Path, remote: str, dry_run: bool, hooks: tuple[Any, ...] 
     changed: list[str] = []
     if old_head and new_head and old_head != new_head:
         changed = git(repo, "diff", "--name-only", f"{old_head}..{new_head}").splitlines()
+
+    submodule_error: str | None = None
+    if submodules and not dry_run:
+        try:
+            git(repo, "submodule", "update", "--init", "--recursive", timeout=300)
+        except GitError as e:
+            submodule_error = str(e)
 
     hook_error: str | None = None
     if hooks and not dry_run:
@@ -441,6 +453,7 @@ def fast_forward(repo: Path, remote: str, dry_run: bool, hooks: tuple[Any, ...] 
 
     result = PullResult(repo, PullOutcome.PULLED, commits=behind)
     result.hook_error = hook_error
+    result.submodule_error = submodule_error
     return result
 
 def pull_all(
@@ -504,7 +517,13 @@ def pull_all(
         elif repo in fetch_errors:
             r = PullResult(repo, PullOutcome.FAILED, f"fetch failed: {fetch_errors[repo]}")
         else:
-            r = fast_forward(repo, effective_policy[repo].remote, dry_run, hooks=effective_policy[repo].hooks)
+            r = fast_forward(
+                repo,
+                effective_policy[repo].remote,
+                dry_run,
+                hooks=effective_policy[repo].hooks,
+                submodules=effective_policy[repo].submodules,
+            )
         r.branch = statuses[repo].branch
         r.override = match
         r.applied = applied

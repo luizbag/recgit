@@ -57,6 +57,9 @@ pull:
   # commits, e.g. `uv sync` when `uv.lock` changed.
   hooks: []
 
+  # Run `git submodule update --init --recursive` after a successful pull.
+  submodules: false
+
 repos: []
 
 """
@@ -178,6 +181,7 @@ class PullConfig:
     allow_untracked: bool = False
     exclude: tuple[str, ...] = ()
     hooks: tuple[HookConfig, ...] = ()
+    submodules: bool = False
 
 
 @dataclass(frozen=True)
@@ -326,7 +330,7 @@ def load_config(root: Path, global_path: Path | None = None) -> Config:
     try:
         top = _section(merged_raw, "", {"scan", "pull", "repos", "overrides", "hooks", "post_pull", "post_pull_hooks"})
         scan = _section(top.get("scan"), "scan", {"max_depth", "ignore"})
-        pull = _section(top.get("pull"), "pull", {"branches", "remote", "allow_untracked", "exclude", "hooks"})
+        pull = _section(top.get("pull"), "pull", {"branches", "remote", "allow_untracked", "exclude", "hooks", "submodules"})
         repos_raw = top.get("repos", top.get("overrides"))
         repos = _repo_overrides(repos_raw)
         hooks = _hooks(pull.get("hooks"))
@@ -344,6 +348,7 @@ def load_config(root: Path, global_path: Path | None = None) -> Config:
                 allow_untracked=_bool(pull, "allow_untracked", "pull.allow_untracked", False),
                 exclude=_strings(pull, "exclude", "pull.exclude", ()),
                 hooks=hooks,
+                submodules=_bool(pull, "submodules", "pull.submodules", False),
             ),
             repos=repos,
             path=path,

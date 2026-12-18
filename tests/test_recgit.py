@@ -659,6 +659,8 @@ def test_pull_json(origin, root, cli):
         "hook_error": None,
         "hook": None,
         "hooks_failed": False,
+        "submodule_error": None,
+        "submodules_failed": False,
     }
     assert (records["dirty"]["outcome"], records["dirty"]["detail"]) == ("skipped", "has changes to commit")
     assert records["stuck"]["outcome"] == "failed"

@@ -283,6 +283,8 @@ def _pull_record(r: PullResult, root: Path) -> dict:
         "hook_error": r.hook_error,
         "hook": r.hook,
         "hooks_failed": r.hooks_failed,
+        "submodule_error": r.submodule_error,
+        "submodules_failed": r.submodules_failed,
     }
 
 
@@ -295,6 +297,8 @@ def _details_with_override(r: PullResult) -> str:
         detail = f"{detail}; {info}" if detail else info
     if r.hook_error:
         detail = f"{detail}; hook failed: {r.hook_error}" if detail else f"hook failed: {r.hook_error}"
+    if r.submodule_error:
+        detail = f"{detail}; submodule update failed: {r.submodule_error}" if detail else f"submodule update failed: {r.submodule_error}"
     return detail
 
 

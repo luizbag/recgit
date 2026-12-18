@@ -215,6 +215,7 @@ pull:
   allow_untracked: false      # pull repos that have untracked files
   exclude: []                 # repos pull never updates
   hooks: []                   # post-pull commands, run when matching files changed
+  submodules: false           # run `git submodule update --init --recursive` after a pull
 
 repos: []  # per-repo pull overrides, matched like pull.exclude:
 #  - match: team/legacy
