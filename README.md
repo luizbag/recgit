@@ -56,6 +56,12 @@ commits to push or pull, stashes, or a branch with no upstream.
 commits from your last fetch. `fetch` updates every repo first: in parallel,
 and only once per repo when several worktrees share it.
 
+Fetching never stops to ask for anything. A repo whose remote needs a
+password or passphrase that git can't get from a credential helper or
+ssh-agent, or that doesn't answer within 60 seconds (`--timeout` to
+change), gets `fetch failed` and the reason in its Notes, and the other
+repos report as usual. `pull` shows the same repo as `failed`.
+
 ### `pull`
 
 `pull` fetches origin and fast-forwards a repo only when all of these hold.

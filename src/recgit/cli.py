@@ -11,6 +11,7 @@ from rich.table import Table
 
 from recgit.config import CONFIG_FILE, TEMPLATE, Config, ConfigError, load_config
 from recgit.git import (
+    DEFAULT_FETCH_TIMEOUT,
     PullOutcome,
     RepoStatus,
     fetch_all,
@@ -25,6 +26,16 @@ app = typer.Typer(
     add_completion=False,
 )
 console = Console(highlight=False)
+
+TimeoutOpt = Annotated[
+    float,
+    typer.Option(
+        "--timeout",
+        "-t",
+        min=1,
+        help="Seconds to wait for each repo's fetch before giving up on it.",
+    ),
+]
 
 RootArg = Annotated[
     Path,
@@ -101,39 +112,41 @@ def _changes(s: RepoStatus) -> str:
     return ", ".join(parts) or DASH
 
 
-def _notes(s: RepoStatus) -> str:
+def _notes(s: RepoStatus, fetch_error: str | None = None) -> str:
     notes = []
+    if fetch_error:
+        notes.append(f"[red]fetch failed: {fetch_error}[/]")
     if s.branch is not None and s.upstream is None:
         notes.append("[red]no upstream[/]")
     if s.stashes:
         notes.append(f"[dim]{s.stashes} stashed[/]")
-    if not s.needs_attention:
+    if not notes and not s.needs_attention:
         notes.append("[green]ok[/]")
     return ", ".join(notes)
 
 
-def _show_status(root: Path, fetch: bool, show_all: bool) -> None:
+def _show_status(root: Path, fetch: bool, show_all: bool, timeout: float = DEFAULT_FETCH_TIMEOUT) -> None:
     repos = _repos_or_exit(root, _config_or_exit(root))
 
+    errors: dict[Path, str] = {}
     if fetch:
         with console.status(f"Fetching {len(repos)} repos..."):
-            errors = fetch_all(repos)
-        for repo, err in errors.items():
-            console.print(f"[red]fetch failed:[/] {_name(repo, root)}: {err}")
+            errors = fetch_all(repos, timeout=timeout)
 
     table = _table("Repository", "Branch", "Changes", "Push", "Pull", "Notes")
     attention = 0
     for repo in repos:
         s = repo_status(repo)
-        attention += s.needs_attention
-        if s.needs_attention or show_all:
+        flagged = s.needs_attention or repo in errors
+        attention += flagged
+        if flagged or show_all:
             table.add_row(
-                f"[bold]{_name(repo, root)}[/]" if s.needs_attention else _name(repo, root),
+                f"[bold]{_name(repo, root)}[/]" if flagged else _name(repo, root),
                 f"[cyan]{s.branch}[/]" if s.branch else f"[magenta]detached {s.head}[/]",
                 _changes(s),
                 _count(s.ahead, "blue"),
                 _count(s.behind, "red"),
-                _notes(s),
+                _notes(s, errors.get(repo)),
             )
 
     if table.row_count:
@@ -155,9 +168,10 @@ def status(
     show_all: Annotated[
         bool, typer.Option("--all", "-a", help="Also list repos that are clean and in sync.")
     ] = False,
+    timeout: TimeoutOpt = DEFAULT_FETCH_TIMEOUT,
 ) -> None:
     """Show what to commit, push or pull in every repo."""
-    _show_status(root, fetch, show_all)
+    _show_status(root, fetch, show_all, timeout)
 
 
 @app.command()
@@ -166,9 +180,10 @@ def fetch(
     show_all: Annotated[
         bool, typer.Option("--all", "-a", help="Also list repos that are clean and in sync.")
     ] = False,
+    timeout: TimeoutOpt = DEFAULT_FETCH_TIMEOUT,
 ) -> None:
     """Fetch every repo, then show what to commit, push or pull (same as status --fetch)."""
-    _show_status(root, fetch=True, show_all=show_all)
+    _show_status(root, fetch=True, show_all=show_all, timeout=timeout)
 
 
 @app.command()
@@ -185,6 +200,7 @@ def pull(
             help="Branch that may be pulled; repeat for several. Overrides pull.branches in recgit.yaml (default: main, develop).",
         ),
     ] = None,
+    timeout: TimeoutOpt = DEFAULT_FETCH_TIMEOUT,
 ) -> None:
     """Fast-forward every repo from origin, when that is safe.
 
@@ -202,7 +218,7 @@ def pull(
     repos = _repos_or_exit(root, config)
 
     with console.status("Checking and fetching repos..."):
-        results = pull_all(repos, root, policy=policy, dry_run=dry_run)
+        results = pull_all(repos, root, policy=policy, dry_run=dry_run, fetch_timeout=timeout)
 
     style = {
         PullOutcome.PULLED: "green",

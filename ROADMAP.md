@@ -16,7 +16,7 @@ settings, and `recgit init`.
 
 Make what exists dependable before adding more.
 
-- [ ] **Fetches never hang** (S)
+- [x] **Fetches never hang** (S)
   A repo that needs a password or SSH passphrase currently makes `git fetch`
   wait forever behind the spinner. Run git with `GIT_TERMINAL_PROMPT=0` and
   SSH in batch mode, and give each fetch a timeout.

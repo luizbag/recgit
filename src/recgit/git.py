@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from enum import Enum
@@ -22,22 +24,83 @@ IN_PROGRESS_MARKERS = (
 )
 
 FETCH_WORKERS = 8
+DEFAULT_FETCH_TIMEOUT = 60.0  # seconds
+
+# Git must never stop to ask for anything: recgit runs many commands at once
+# behind a spinner, where a prompt would wait forever unseen. These are
+# added to the environment of every git command.
+NO_PROMPT_ENV = {
+    # HTTPS: fail instead of asking for a username or password. Credential
+    # helpers still work.
+    "GIT_TERMINAL_PROMPT": "0",
+    # SSH: never fall back to a graphical passphrase prompt. Keys in an
+    # ssh-agent still work.
+    "SSH_ASKPASS_REQUIRE": "never",
+}
+
+_running: set[subprocess.Popen[str]] = set()
+_running_lock = threading.Lock()
 
 
 class GitError(Exception):
     """A git command failed; the message is the first line of its stderr."""
 
 
-def git(repo: Path, *args: str) -> str:
-    result = subprocess.run(
+def git(repo: Path, *args: str, timeout: float | None = None) -> str:
+    """Run git in repo and return its output, raising GitError on failure.
+
+    Git runs in a session of its own, with no terminal and no stdin, so
+    neither git nor ssh can prompt: anything that needs input fails at once.
+    After timeout seconds the whole process group (git and its ssh) is
+    killed."""
+    proc = subprocess.Popen(
         ["git", "-C", str(repo), *args],
-        capture_output=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
+        env={**os.environ, **NO_PROMPT_ENV},
+        start_new_session=True,
     )
-    if result.returncode != 0:
-        lines = result.stderr.strip().splitlines()
-        raise GitError(lines[0] if lines else f"git {args[0]} exited {result.returncode}")
-    return result.stdout.rstrip("\n")
+    with _running_lock:
+        _running.add(proc)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _kill(proc)
+        proc.communicate()
+        raise GitError(f"timed out after {timeout:g}s") from None
+    finally:
+        with _running_lock:
+            _running.discard(proc)
+    if proc.returncode != 0:
+        raise GitError(_explain(err) or f"git {args[0]} exited {proc.returncode}")
+    return out.rstrip("\n")
+
+
+def _explain(stderr: str) -> str:
+    """The most useful line of git's stderr."""
+    lines = [line.strip() for line in stderr.strip().splitlines() if line.strip()]
+    if any("terminal prompts disabled" in line for line in lines):
+        return "needs a username and password (set up a credential helper or use SSH)"
+    return lines[0] if lines else ""
+
+
+def _kill(proc: subprocess.Popen[str]) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+def kill_running() -> None:
+    """Kill every git command still running, e.g. when the user presses
+    Ctrl-C: they run in sessions of their own, so the terminal's interrupt
+    doesn't reach them."""
+    with _running_lock:
+        procs = list(_running)
+    for proc in procs:
+        _kill(proc)
 
 
 def relative(path: Path, root: Path) -> str:
@@ -135,11 +198,14 @@ def repo_status(repo: Path) -> RepoStatus:
     )
 
 
-def fetch_all(repos: list[Path], remote: str | None = None) -> dict[Path, str]:
+def fetch_all(
+    repos: list[Path], remote: str | None = None, timeout: float = DEFAULT_FETCH_TIMEOUT
+) -> dict[Path, str]:
     """Fetch every repo in parallel. Worktrees share their main repo's
     object store, so each shared git dir is fetched only once: fetching it
-    twice at the same time fails on a lock. Returns {repo: error} for the
-    fetches that failed."""
+    twice at the same time fails on a lock. A fetch taking longer than
+    timeout seconds is stopped. Returns {repo: error} for the fetches that
+    failed."""
     by_common_dir: dict[str, Path] = {}
     for repo in repos:
         try:
@@ -152,13 +218,17 @@ def fetch_all(repos: list[Path], remote: str | None = None) -> dict[Path, str]:
 
     def fetch(repo: Path) -> tuple[Path, str | None]:
         try:
-            git(repo, *args)
+            git(repo, *args, timeout=timeout)
             return repo, None
         except GitError as e:
             return repo, str(e)
 
     with ThreadPoolExecutor(max_workers=FETCH_WORKERS) as pool:
-        results = pool.map(fetch, by_common_dir.values())
+        try:
+            results = list(pool.map(fetch, by_common_dir.values()))
+        except KeyboardInterrupt:
+            kill_running()
+            raise
     return {repo: err for repo, err in results if err}
 
 
@@ -242,6 +312,7 @@ def pull_all(
     root: Path,
     policy: PullConfig = PullConfig(),
     dry_run: bool = False,
+    fetch_timeout: float = DEFAULT_FETCH_TIMEOUT,
 ) -> list[PullResult]:
     statuses = {repo: repo_status(repo) for repo in repos}
     blockers = {
@@ -251,7 +322,7 @@ def pull_all(
         for repo in repos
     }
     candidates = [repo for repo, reason in blockers.items() if reason is None]
-    fetch_errors = fetch_all(candidates, remote=policy.remote)
+    fetch_errors = fetch_all(candidates, remote=policy.remote, timeout=fetch_timeout)
 
     results = []
     for repo in repos:

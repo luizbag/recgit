@@ -15,7 +15,11 @@ from recgit.git import PullOutcome, find_repos, pull_all, repo_status
 def isolated_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep the user's git config (signing, hooks, pull.rebase...) out of the tests."""
     config = tmp_path / "gitconfig"
-    config.write_text("[init]\n\tdefaultBranch = main\n[advice]\n\tdetachedHead = false\n")
+    config.write_text(
+        "[init]\n\tdefaultBranch = main\n[advice]\n\tdetachedHead = false\n"
+        # Lets tests fake slow or prompting remotes with ext:: URLs.
+        "[protocol \"ext\"]\n\tallow = always\n"
+    )
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     for var in ("AUTHOR", "COMMITTER"):
@@ -438,3 +442,62 @@ def test_cli_init_writes_template_and_refuses_to_overwrite(root, cli):
 
     assert cli("init", "--force", str(root)).exit_code == 0
     assert (root / CONFIG_FILE).read_text() == TEMPLATE
+
+
+# --- fetches never hang --------------------------------------------------------
+
+import time  # noqa: E402
+
+from recgit.git import NO_PROMPT_ENV, fetch_all  # noqa: E402
+
+
+def test_hanging_remote_times_out_and_others_still_fetch(origin, root):
+    stuck = origin.clone(root / "stuck")
+    run(stuck, "remote", "set-url", "origin", "ext::sh -c sleep% 30")
+    fine = origin.clone(root / "fine")
+    origin.advance(2)
+
+    started = time.monotonic()
+    errors = fetch_all([stuck, fine], timeout=1)
+    assert time.monotonic() - started < 10
+    assert errors == {stuck: "timed out after 1s"}
+    assert repo_status(fine).behind == 2
+
+
+def test_remote_that_wants_input_fails_at_once(origin, root):
+    repo = origin.clone(root / "repo")
+    # Reads from the terminal, as ssh does for a passphrase or host key.
+    run(repo, "remote", "set-url", "origin", "ext::sh -c cat% /dev/tty")
+    started = time.monotonic()
+    errors = fetch_all([repo], timeout=20)
+    assert time.monotonic() - started < 10
+    assert repo in errors
+
+
+def test_git_never_prompts(root):
+    from recgit.git import git
+
+    assert NO_PROMPT_ENV == {"GIT_TERMINAL_PROMPT": "0", "SSH_ASKPASS_REQUIRE": "never"}
+    # ...and git really runs with it, plus the current environment.
+    out = git(root, "-c", "alias.env=!env", "env")
+    assert "GIT_TERMINAL_PROMPT=0" in out and "GIT_CONFIG_NOSYSTEM=1" in out
+
+
+def test_failed_fetch_is_a_row_in_the_status_table(origin, root, cli):
+    stuck = origin.clone(root / "stuck")
+    run(stuck, "remote", "set-url", "origin", "ext::sh -c sleep% 30")
+    origin.clone(root / "fine")
+    origin.advance(1)
+
+    result = cli("fetch", "--timeout", "1", str(root))
+    assert result.exit_code == 0, result.output
+    assert cells(result.output, "stuck")[-1] == "fetch failed: timed out after 1s"
+    assert cells(result.output, "fine")[4] == "1"
+
+
+def test_failed_fetch_is_a_failed_row_in_pull(origin, root, cli):
+    stuck = origin.clone(root / "stuck")
+    run(stuck, "remote", "set-url", "origin", "ext::sh -c sleep% 30")
+    result = cli("pull", "-t", "1", str(root))
+    assert result.exit_code == 1
+    assert cells(result.output, "stuck")[2:] == ["failed", "fetch failed: timed out after 1s"]
