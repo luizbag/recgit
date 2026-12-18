@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -14,6 +15,7 @@ from recgit.config import CONFIG_FILE, TEMPLATE, Config, ConfigError, load_confi
 from recgit.git import (
     DEFAULT_FETCH_TIMEOUT,
     PullOutcome,
+    PullResult,
     RepoStatus,
     fetch_all,
     find_repos,
@@ -25,7 +27,10 @@ app = typer.Typer(
     help="Check and update every git repo under a folder, recursively.",
     no_args_is_help=True,
 )
+# Tables and summaries go to stdout; messages, warnings and spinners go to
+# stderr, so --json output on stdout stays machine-readable.
 console = Console(highlight=False)
+err_console = Console(stderr=True, highlight=False)
 
 
 def _version() -> str:
@@ -60,6 +65,11 @@ TimeoutOpt = Annotated[
     ),
 ]
 
+JsonOpt = Annotated[
+    bool,
+    typer.Option("--json", help="Print one JSON object per repo (JSON Lines) instead of a table."),
+]
+
 RootArg = Annotated[
     Path,
     typer.Argument(
@@ -75,17 +85,17 @@ def _config_or_exit(root: Path) -> Config:
     try:
         config = load_config(root)
     except ConfigError as e:
-        console.print(f"[red]Invalid config:[/] {e}")
+        err_console.print(f"[red]Invalid config:[/] {e}")
         raise typer.Exit(2) from e
     if config.path:
-        console.print(f"[dim]Using {config.path}[/]")
+        err_console.print(f"[dim]Using {config.path}[/]")
     return config
 
 
 def _repos_or_exit(root: Path, config: Config) -> list[Path]:
     repos = find_repos(root, config.scan)
     if not repos:
-        console.print(f"No git repos found under {root}")
+        err_console.print(f"No git repos found under {root}")
         raise typer.Exit()
     return repos
 
@@ -150,14 +160,55 @@ def _notes(s: RepoStatus, fetch_error: str | None = None) -> str:
     return ", ".join(notes)
 
 
-def _show_status(root: Path, fetch: bool, show_all: bool, timeout: float = DEFAULT_FETCH_TIMEOUT) -> None:
+def _print_json(record: dict) -> None:
+    typer.echo(json.dumps(record))
+
+
+def _status_record(repo: Path, root: Path, s: RepoStatus, fetch_error: str | None) -> dict:
+    return {
+        "repo": _name(repo, root),
+        "path": str(repo),
+        "branch": s.branch,
+        "head": s.head,
+        "upstream": s.upstream,
+        "compared_with": s.compared_with,
+        "ahead": s.ahead,
+        "behind": s.behind,
+        "staged": s.staged,
+        "modified": s.modified,
+        "untracked": s.untracked,
+        "conflicted": s.conflicted,
+        "stashes": s.stashes,
+        "fetch_error": fetch_error,
+        "needs_attention": s.needs_attention or fetch_error is not None,
+    }
+
+
+def _pull_record(r: PullResult, root: Path) -> dict:
+    return {
+        "repo": _name(r.path, root),
+        "path": str(r.path),
+        "branch": r.branch,
+        "outcome": r.outcome.name.lower(),
+        "commits": r.commits,
+        "detail": r.detail or None,
+    }
+
+
+def _show_status(
+    root: Path,
+    fetch: bool,
+    show_all: bool,
+    timeout: float = DEFAULT_FETCH_TIMEOUT,
+    as_json: bool = False,
+) -> None:
     config = _config_or_exit(root)
     remote = config.pull.remote
     repos = _repos_or_exit(root, config)
 
     errors: dict[Path, str] = {}
     if fetch:
-        with console.status(f"Fetching {len(repos)} repos..."):
+        with err_console.status(f"Fetching {len(repos)} repos..."):
             errors = fetch_all(repos, remote=remote, timeout=timeout)
 
     table = _table("Repository", "Branch", "Changes", "Push", "Pull", "Notes")
@@ -165,7 +216,11 @@ def _show_status(root: Path, fetch: bool, show_all: bool, timeout: float = DEFAU
     for repo, s in zip(repos, repo_statuses(repos, remote)):
         flagged = s.needs_attention or repo in errors
         attention += flagged
-        if flagged or show_all:
+        if not (flagged or show_all):
+            continue
+        if as_json:
+            _print_json(_status_record(repo, root, s, errors.get(repo)))
+        else:
             table.add_row(
                 f"[bold]{_name(repo, root)}[/]" if flagged else _name(repo, root),
                 f"[cyan]{s.branch}[/]" if s.branch else f"[magenta]detached {s.head}[/]",
@@ -175,6 +230,8 @@ def _show_status(root: Path, fetch: bool, show_all: bool, timeout: float = DEFAU
                 _notes(s, errors.get(repo)),
             )
 
+    if as_json:
+        return
     if table.row_count:
         console.print(table)
     console.print(
@@ -195,9 +252,10 @@ def status(
         bool, typer.Option("--all", "-a", help="Also list repos that are clean and in sync.")
     ] = False,
     timeout: TimeoutOpt = DEFAULT_FETCH_TIMEOUT,
+    as_json: JsonOpt = False,
 ) -> None:
     """Show what to commit, push or pull in every repo."""
-    _show_status(root, fetch, show_all, timeout)
+    _show_status(root, fetch, show_all, timeout, as_json)
 
 
 @app.command()
@@ -207,9 +265,10 @@ def fetch(
         bool, typer.Option("--all", "-a", help="Also list repos that are clean and in sync.")
     ] = False,
     timeout: TimeoutOpt = DEFAULT_FETCH_TIMEOUT,
+    as_json: JsonOpt = False,
 ) -> None:
     """Fetch every repo, then show what to commit, push or pull (same as status --fetch)."""
-    _show_status(root, fetch=True, show_all=show_all, timeout=timeout)
+    _show_status(root, fetch=True, show_all=show_all, timeout=timeout, as_json=as_json)
 
 
 @app.command()
@@ -227,6 +286,7 @@ def pull(
         ),
     ] = None,
     timeout: TimeoutOpt = DEFAULT_FETCH_TIMEOUT,
+    as_json: JsonOpt = False,
 ) -> None:
     """Fast-forward every repo from origin, when that is safe.
 
@@ -243,8 +303,16 @@ def pull(
         policy = replace(policy, branches=tuple(branch))
     repos = _repos_or_exit(root, config)
 
-    with console.status("Checking and fetching repos..."):
+    with err_console.status("Checking and fetching repos..."):
         results = pull_all(repos, root, policy=policy, dry_run=dry_run, fetch_timeout=timeout)
+
+    failed = any(r.outcome is PullOutcome.FAILED for r in results)
+    if as_json:
+        for r in results:
+            _print_json(_pull_record(r, root))
+        if failed:
+            raise typer.Exit(1)
+        return
 
     style = {
         PullOutcome.PULLED: "green",

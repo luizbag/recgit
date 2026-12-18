@@ -277,6 +277,9 @@ def cli(monkeypatch: pytest.MonkeyPatch):
     import recgit.cli
 
     monkeypatch.setattr(recgit.cli, "console", Console(width=200, no_color=True, highlight=False))
+    monkeypatch.setattr(
+        recgit.cli, "err_console", Console(stderr=True, width=200, no_color=True, highlight=False)
+    )
     runner = CliRunner()
 
     def invoke(*args: str):
@@ -565,3 +568,99 @@ def test_repo_status_compared_with(two_remotes):
     assert (s.upstream, s.compared_with, s.behind) == ("origin/main", "upstream/main", 3)
     s = repo_status(two_remotes)
     assert (s.compared_with, s.behind) == ("origin/main", 0)
+
+
+# --- JSON output ----------------------------------------------------------------
+
+import json  # noqa: E402
+
+STATUS_KEYS = {
+    "repo", "path", "branch", "head", "upstream", "compared_with", "ahead", "behind",
+    "staged", "modified", "untracked", "conflicted", "stashes", "fetch_error",
+    "needs_attention",
+}
+
+
+def json_lines(result) -> dict[str, dict]:
+    """Parse stdout as JSON Lines, keyed by repo; stdout must hold nothing else."""
+    records = [json.loads(line) for line in result.stdout.splitlines()]
+    return {r["repo"]: r for r in records}
+
+
+def test_status_json(origin, root, cli):
+    dirty = origin.clone(root / "team" / "dirty")
+    (dirty / "f").write_text("changed\n")
+    (dirty / "new").write_text("x\n")
+    run(dirty, "commit", "--quiet", "--allow-empty", "-m", "local")
+    origin.advance(2)
+    origin.clone(root / "clean")
+    (root / CONFIG_FILE).write_text("scan:\n  max_depth: 3\n")  # a stderr message
+
+    result = cli("fetch", "--json", str(root))
+    assert result.exit_code == 0, result.output
+    records = json_lines(result)
+    assert list(records) == ["team/dirty"]  # like the table: clean repos need --all
+    r = records["team/dirty"]
+    assert set(r) == STATUS_KEYS
+    assert r == r | {
+        "path": str(dirty),
+        "branch": "main",
+        "upstream": "origin/main",
+        "compared_with": "origin/main",
+        "ahead": 1,
+        "behind": 2,
+        "staged": 0,
+        "modified": 1,
+        "untracked": 1,
+        "conflicted": 0,
+        "stashes": 0,
+        "fetch_error": None,
+        "needs_attention": True,
+    }
+    assert len(r["head"]) == 7
+    assert "Using" in result.stderr
+
+    records = json_lines(cli("status", "--json", "--all", str(root)))
+    assert records["clean"]["needs_attention"] is False
+
+
+def test_status_json_reports_fetch_errors_and_detached_head(origin, root, cli):
+    stuck = origin.clone(root / "stuck")
+    run(stuck, "remote", "set-url", "origin", "ext::sh -c sleep% 30")
+    detached = origin.clone(root / "detached")
+    run(detached, "checkout", "--quiet", "--detach")
+
+    records = json_lines(cli("fetch", "--json", "--all", "-t", "1", str(root)))
+    assert records["stuck"]["fetch_error"] == "timed out after 1s"
+    assert records["stuck"]["needs_attention"] is True
+    assert records["detached"]["branch"] is None
+
+
+def test_pull_json(origin, root, cli):
+    origin.clone(root / "behind")
+    dirty = origin.clone(root / "dirty")
+    (dirty / "f").write_text("changed\n")
+    stuck = origin.clone(root / "stuck")
+    run(stuck, "remote", "set-url", "origin", "ext::sh -c sleep% 30")
+    origin.advance(2)
+
+    result = cli("pull", "--json", "--dry-run", "-t", "1", str(root))
+    assert result.exit_code == 1  # the stuck fetch failed
+    records = json_lines(result)
+    assert records["behind"] == {
+        "repo": "behind",
+        "path": str(root / "behind"),
+        "branch": "main",
+        "outcome": "would_pull",
+        "commits": 2,
+        "detail": None,
+    }
+    assert (records["dirty"]["outcome"], records["dirty"]["detail"]) == ("skipped", "has changes to commit")
+    assert records["stuck"]["outcome"] == "failed"
+
+
+def test_json_with_no_repos_prints_nothing_on_stdout(root, cli):
+    result = cli("status", "--json", str(root))
+    assert result.exit_code == 0
+    assert result.stdout == ""
+    assert "No git repos found" in result.stderr

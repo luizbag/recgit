@@ -45,7 +45,7 @@ Make what exists dependable before adding more.
 
 ## Milestone 2: Output for scripts and quick checks
 
-- [ ] **`--json` output** (S)
+- [x] **`--json` output** (S)
   `status`, `fetch` and `pull` can print one JSON object per repo instead of
   a table, with every field the table shows plus the full path.
   *Done when:* the output parses with `jq`, and its shape is covered by

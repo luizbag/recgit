@@ -31,6 +31,7 @@ recgit pull --dry-run      # show what pull would do, change nothing
 recgit pull                # fast-forward the repos it is safe to update
 recgit pull -b main -b release   # choose which branches may be pulled
 recgit init                # write a recgit.yaml to customise the folder
+recgit status --json       # one JSON object per repo, for scripts
 ```
 
 `recgit --help` and `recgit <command> --help` list every option, and
@@ -92,6 +93,40 @@ changed in [`recgit.yaml`](#configuration-recgityaml).
 The update is `git merge --ff-only`: it never creates a merge commit or
 rebases, whatever your `pull.rebase` setting says. It doesn't update
 submodules or reinstall dependencies.
+
+### JSON output
+
+`status`, `fetch` and `pull` take `--json` to print one JSON object per
+line ([JSON Lines](https://jsonlines.org)) instead of a table. They list
+the same repos as the table, so add `--all` to `status` or `fetch` to get
+every repo. Messages such as `Using recgit.yaml` go to stderr, so stdout
+holds only JSON.
+
+```bash
+recgit fetch --json | jq -r 'select(.behind > 0) | .path'
+recgit pull --dry-run --json | jq -r 'select(.outcome == "skipped") | "\(.repo): \(.detail)"'
+```
+
+`status` and `fetch` objects:
+
+| Field | Value |
+|---|---|
+| `repo` | path relative to the scanned folder |
+| `path` | absolute path |
+| `branch` | current branch, or `null` for a detached HEAD |
+| `head` | short commit id |
+| `upstream` | the branch's upstream, e.g. `origin/main`, or `null` |
+| `compared_with` | what `ahead` and `behind` count against, or `null` |
+| `ahead`, `behind` | commits to push and to pull |
+| `staged`, `modified`, `untracked`, `conflicted` | file counts |
+| `stashes` | number of stashes |
+| `fetch_error` | why the fetch failed, or `null` |
+| `needs_attention` | whether the table would list it without `--all` |
+
+`pull` objects have `repo`, `path` and `branch` as above, plus `outcome`
+(`pulled`, `would_pull`, `up_to_date`, `skipped` or `failed`), `commits`
+(the number pulled, or that would be) and `detail` (why it was skipped or
+failed, or `null`). `pull` still exits 1 when any repo failed.
 
 ### What gets scanned
 
