@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Make a git flow release with a semantic version and an updated changelog.
+#
+# Usage: scripts/release [VERSION] [--yes]
+#   VERSION  MAJOR.MINOR.PATCH to release. Default: worked out by git-cliff
+#            from the Conventional Commits since the last release
+#            (fix -> patch, feat -> minor, ! -> major).
+#   --yes    don't ask for confirmation
+#
+# Starting from a clean, up-to-date develop, it:
+#   1. starts release/VERSION with git flow
+#   2. regenerates CHANGELOG.md with that version and commits it
+#   3. finishes the release: merges into main, tags vVERSION, merges back
+#      into develop
+# Nothing is pushed; the script prints the push command at the end.
+
+set -euo pipefail
+
+version=""
+yes=0
+for arg in "$@"; do
+  case "$arg" in
+    --yes|-y)   yes=1 ;;
+    -h|--help)  sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -*)         echo "Unknown option: $arg" >&2; exit 2 ;;
+    *)          version="${arg#v}" ;;
+  esac
+done
+
+cd "$(git rev-parse --show-toplevel)"
+fail() { echo "release: $*" >&2; exit 1; }
+
+develop=$(git config --get gitflow.branch.develop || true)
+main=$(git config --get gitflow.branch.master || true)
+prefix=$(git config --get gitflow.prefix.versiontag || true)
+[[ -n "$develop" && -n "$main" ]] || fail "git flow isn't set up in this clone (run: git flow init)"
+[[ "$prefix" == "v" ]] || fail "git flow's version tag prefix must be 'v' (run: git config gitflow.prefix.versiontag v)"
+
+[[ "$(git branch --show-current)" == "$develop" ]] || fail "switch to $develop first"
+[[ -z "$(git status --porcelain)" ]] || fail "commit or stash your changes first"
+
+if git remote get-url origin >/dev/null 2>&1; then
+  git fetch --quiet origin
+  for branch in "$develop" "$main"; do
+    if git rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null; then
+      behind=$(git rev-list --count "$branch..origin/$branch")
+      (( behind == 0 )) || fail "$branch is $behind commit(s) behind origin/$branch: pull first"
+    fi
+  done
+fi
+
+last=$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' 2>/dev/null || echo "none")
+suggested=$(uv run --quiet git-cliff --bumped-version 2>/dev/null)
+suggested="${suggested#v}"
+version="${version:-$suggested}"
+
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "'$version' isn't MAJOR.MINOR.PATCH"
+git rev-parse --verify --quiet "refs/tags/v$version" >/dev/null && fail "v$version already exists"
+
+echo "Last release:  ${last}"
+echo "Suggested:     v${suggested} (from the commits since then)"
+echo "Releasing:     v${version}"
+echo
+uv run --quiet git-cliff --unreleased --tag "v$version" --strip all
+if (( ! yes )); then
+  read -r -p "Release v$version? [y/N] " answer
+  [[ "$answer" == [yY]* ]] || { echo "Cancelled."; exit 1; }
+fi
+
+# Use git flow's default merge messages instead of opening an editor.
+export GIT_MERGE_AUTOEDIT=no
+
+git flow release start "$version"
+uv run --quiet git-cliff --tag "v$version" -o CHANGELOG.md
+git add CHANGELOG.md
+git commit --quiet -m "docs: update changelog for v$version"
+git flow release finish -m "Version $version." "$version"
+
+echo
+echo "Released v$version. To publish it:"
+echo "  git push origin $main $develop v$version"
