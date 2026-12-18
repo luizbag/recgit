@@ -264,29 +264,73 @@ def test_skips_when_origin_has_no_such_branch(origin, root):
 # --- CLI ---------------------------------------------------------------------
 
 
-def test_cli_status_and_pull(origin, root):
+@pytest.fixture
+def cli(monkeypatch: pytest.MonkeyPatch):
+    """Invoke recgit on a wide, colourless console so table rows stay on one line."""
+    from rich.console import Console
+
+    import recgit.cli
+
+    monkeypatch.setattr(recgit.cli, "console", Console(width=200, no_color=True, highlight=False))
+    runner = CliRunner()
+
+    def invoke(*args: str):
+        result = runner.invoke(app, list(args))
+        return result
+
+    return invoke
+
+
+def cells(output: str, repo: str) -> list[str]:
+    """The cells of the table row for repo."""
+    for line in output.splitlines():
+        parts = [c.strip() for c in line.strip().strip("│").split("│")]
+        if parts and parts[0] == repo:
+            return parts
+    raise AssertionError(f"no row for {repo!r} in:\n{output}")
+
+
+def test_cli_status_table(origin, root, cli):
+    origin.clone(root / "behind")
+    dirty = origin.clone(root / "dirty")
+    (dirty / "f").write_text("changed\n")
+    run(dirty, "commit", "--quiet", "--allow-empty", "-m", "local")
+    origin.advance(2)
+    origin.clone(root / "clean")
+
+    result = cli("fetch", str(root))
+    assert result.exit_code == 0, result.output
+    header = cells(result.output, "Repository")
+    assert header == ["Repository", "Branch", "Changes", "Push", "Pull", "Notes"]
+    assert cells(result.output, "behind") == ["behind", "main", "-", "-", "2", ""]
+    assert cells(result.output, "dirty") == ["dirty", "main", "1 modified", "1", "2", ""]
+    assert "│ clean" not in result.output
+    assert "3 repos: 2 need attention, 1 clean and in sync." in result.output
+
+    result = cli("status", "--all", str(root))
+    assert cells(result.output, "clean") == ["clean", "main", "-", "-", "-", "ok"]
+
+
+def test_cli_pull_table(origin, root, cli):
     origin.clone(root / "behind")
     dirty = origin.clone(root / "dirty")
     (dirty / "f").write_text("changed\n")
     origin.advance(2)
 
-    runner = CliRunner()
-    result = runner.invoke(app, ["fetch", str(root)])
+    result = cli("pull", "--dry-run", str(root))
     assert result.exit_code == 0, result.output
-    assert "2 to pull" in result.output and "1 modified" in result.output
+    assert cells(result.output, "Repository") == ["Repository", "Branch", "Result", "Details"]
+    assert cells(result.output, "behind") == ["behind", "main", "would pull 2", ""]
+    assert cells(result.output, "dirty") == ["dirty", "main", "skipped", "has changes to commit"]
 
-    result = runner.invoke(app, ["pull", "--dry-run", str(root)])
+    result = cli("pull", str(root))
     assert result.exit_code == 0, result.output
-    assert "would pull 2 commit(s)" in result.output
-    assert "skipped: has changes to commit" in result.output
-
-    result = runner.invoke(app, ["pull", str(root)])
-    assert result.exit_code == 0, result.output
+    assert cells(result.output, "behind") == ["behind", "main", "pulled 2", ""]
     assert "2 repos: 1 pulled, 0 up to date, 1 skipped." in result.output
 
 
-def test_cli_branch_option(origin, root):
+def test_cli_branch_option(origin, root, cli):
     repo = origin.clone(root / "repo")
     run(repo, "checkout", "--quiet", "-b", "release")
-    result = CliRunner().invoke(app, ["pull", "-b", "release", str(root)])
-    assert "origin/release not found" in result.output
+    result = cli("pull", "-b", "release", str(root))
+    assert cells(result.output, "repo") == ["repo", "release", "skipped", "origin/release not found"]

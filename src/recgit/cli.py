@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Annotated
 
 import typer
+from rich import box
 from rich.console import Console
 from rich.table import Table
 
@@ -47,29 +48,56 @@ def _name(repo: Path, root: Path) -> str:
     return str(repo.relative_to(root)) if repo != root else "."
 
 
-def _table() -> Table:
-    return Table(box=None, show_header=False, pad_edge=False, padding=(0, 2, 0, 0))
+DASH = "[dim]-[/]"
 
 
-def _status_notes(s: RepoStatus) -> str:
-    notes = []
+# Column name -> layout. Numbers align right and never wrap; long names fold
+# onto a second line rather than being cut off; free text wraps.
+COLUMNS = {
+    "Repository": dict(overflow="fold"),
+    "Branch": dict(overflow="fold"),
+    "Changes": dict(),
+    "Push": dict(justify="right", no_wrap=True),
+    "Pull": dict(justify="right", no_wrap=True),
+    "Notes": dict(),
+    "Result": dict(no_wrap=True),
+    "Details": dict(),
+}
+
+
+def _table(*columns: str) -> Table:
+    table = Table(box=box.ROUNDED, header_style="bold")
+    for col in columns:
+        table.add_column(col, **COLUMNS[col])
+    return table
+
+
+def _count(n: int, style: str) -> str:
+    return f"[{style}]{n}[/]" if n else DASH
+
+
+def _changes(s: RepoStatus) -> str:
+    parts = []
     if s.conflicted:
-        notes.append(f"[red]{s.conflicted} conflicted[/]")
+        parts.append(f"[red]{s.conflicted} conflicted[/]")
     if s.staged:
-        notes.append(f"[green]{s.staged} staged[/]")
+        parts.append(f"[green]{s.staged} staged[/]")
     if s.modified:
-        notes.append(f"[yellow]{s.modified} modified[/]")
+        parts.append(f"[yellow]{s.modified} modified[/]")
     if s.untracked:
-        notes.append(f"[yellow]{s.untracked} untracked[/]")
-    if s.ahead:
-        notes.append(f"[blue]{s.ahead} to push[/]")
-    if s.behind:
-        notes.append(f"[red]{s.behind} to pull[/]")
+        parts.append(f"[yellow]{s.untracked} untracked[/]")
+    return ", ".join(parts) or DASH
+
+
+def _notes(s: RepoStatus) -> str:
+    notes = []
     if s.branch is not None and s.upstream is None:
         notes.append("[red]no upstream[/]")
     if s.stashes:
         notes.append(f"[dim]{s.stashes} stashed[/]")
-    return ", ".join(notes) or "[green]ok[/]"
+    if not s.needs_attention:
+        notes.append("[green]ok[/]")
+    return ", ".join(notes)
 
 
 def _show_status(root: Path, fetch: bool, show_all: bool) -> None:
@@ -81,21 +109,25 @@ def _show_status(root: Path, fetch: bool, show_all: bool) -> None:
         for repo, err in errors.items():
             console.print(f"[red]fetch failed:[/] {_name(repo, root)}: {err}")
 
-    table = _table()
+    table = _table("Repository", "Branch", "Changes", "Push", "Pull", "Notes")
     attention = 0
     for repo in repos:
         s = repo_status(repo)
         attention += s.needs_attention
         if s.needs_attention or show_all:
-            branch = s.branch or f"(detached {s.head})"
-            name = f"[bold]{_name(repo, root)}[/]" if s.needs_attention else _name(repo, root)
-            table.add_row(name, f"[dim]{branch}[/]", _status_notes(s))
+            table.add_row(
+                f"[bold]{_name(repo, root)}[/]" if s.needs_attention else _name(repo, root),
+                f"[cyan]{s.branch}[/]" if s.branch else f"[magenta]detached {s.head}[/]",
+                _changes(s),
+                _count(s.ahead, "blue"),
+                _count(s.behind, "red"),
+                _notes(s),
+            )
 
     if table.row_count:
         console.print(table)
-        console.print()
     console.print(
-        f"{len(repos)} repos: {attention} need attention, "
+        f"[bold]{len(repos)} repos:[/] {attention} need attention, "
         f"{len(repos) - attention} clean and in sync."
     )
     if not fetch:
@@ -163,20 +195,20 @@ def pull(
         PullOutcome.SKIPPED: "yellow",
         PullOutcome.FAILED: "red",
     }
-    table = _table()
+    table = _table("Repository", "Branch", "Result", "Details")
     counts = {outcome: 0 for outcome in PullOutcome}
     for r in results:
         counts[r.outcome] += 1
-        if r.outcome in (PullOutcome.PULLED, PullOutcome.WOULD_PULL):
-            text = f"[green]{r.outcome.value} {r.commits} commit(s)[/]"
-        elif r.detail:
-            text = f"[{style[r.outcome]}]{r.outcome.value}:[/] {r.detail}"
-        else:
-            text = f"[{style[r.outcome]}]{r.outcome.value}[/]"
-        table.add_row(_name(r.path, root), text)
+        table.add_row(
+            _name(r.path, root),
+            f"[cyan]{r.branch}[/]" if r.branch else "[magenta]detached[/]",
+            f"[{style[r.outcome]}]{r.outcome.value}"
+            + (f" {r.commits}" if r.commits else "")
+            + "[/]",
+            r.detail,
+        )
 
     console.print(table)
-    console.print()
     done = PullOutcome.WOULD_PULL if dry_run else PullOutcome.PULLED
     summary = (
         f"[bold]{len(results)} repos:[/] {counts[done]} {done.value}, "

@@ -173,12 +173,13 @@ class PullResult:
     outcome: PullOutcome
     detail: str = ""
     commits: int = 0
+    branch: str | None = None  # None when HEAD is detached
 
 
-def pull_blocker(repo: Path, branches: tuple[str, ...]) -> str | None:
+def pull_blocker(repo: Path, branches: tuple[str, ...], status: RepoStatus | None = None) -> str | None:
     """Why this repo must not be pulled, judged without contacting the
     remote, or None if it may be."""
-    status = repo_status(repo)
+    status = status or repo_status(repo)
     if status.branch not in branches:
         current = status.branch or f"detached HEAD at {status.head}"
         return f"on {current}, not {' or '.join(branches)}"
@@ -236,7 +237,8 @@ def pull_all(
     branches: tuple[str, ...] = DEFAULT_PULL_BRANCHES,
     dry_run: bool = False,
 ) -> list[PullResult]:
-    blockers = {repo: pull_blocker(repo, branches) for repo in repos}
+    statuses = {repo: repo_status(repo) for repo in repos}
+    blockers = {repo: pull_blocker(repo, branches, statuses[repo]) for repo in repos}
     candidates = [repo for repo, reason in blockers.items() if reason is None]
     fetch_errors = fetch_all(candidates, remote="origin")
 
@@ -248,4 +250,5 @@ def pull_all(
             results.append(PullResult(repo, PullOutcome.FAILED, f"fetch failed: {fetch_errors[repo]}"))
         else:
             results.append(fast_forward(repo, dry_run))
+        results[-1].branch = statuses[repo].branch
     return results
