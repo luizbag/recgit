@@ -85,7 +85,7 @@ Make what exists dependable before adding more.
   *Done when:* hooks are set in `recgit.yaml`, run only after a real pull
   (not a dry run), and a failing hook is reported without undoing the pull.
 
-- [ ] **Global config** (S)
+- [x] **Global config** (S)
   Defaults from `~/.config/recgit/config.yaml`, which the folder's
   `recgit.yaml` overrides setting by setting.
   *Done when:* the precedence is documented and tested, and

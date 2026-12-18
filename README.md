@@ -225,6 +225,10 @@ repos: []  # per-repo pull overrides, matched like pull.exclude:
 
 Every setting is optional; leave out what you don't want to change.
 
+Defaults can also come from a global file at `~/.config/recgit/config.yaml`,
+which the folder's `recgit.yaml` overrides setting by setting. Run
+`recgit config` to see the effective settings and where each came from.
+
 Patterns in `scan.ignore` and `pull.exclude` work the same way:
 
 - A plain name, like `node_modules` or `legacy-*`, matches a folder of that

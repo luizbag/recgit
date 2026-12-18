@@ -528,3 +528,26 @@ def init(
         raise typer.Exit(1)
     path.write_text(TEMPLATE)
     console.print(f"Wrote {path}")
+
+
+@app.command()
+def config(root: RootArg = Path(".")) -> None:
+    """Show the settings in effect for a folder and where each came from."""
+    cfg = _config_or_exit(root)
+    table = Table(box=box.ROUNDED, header_style="bold")
+    table.add_column("Setting")
+    table.add_column("Value", overflow="fold")
+    table.add_column("Source")
+    rows = [
+        ("scan.max_depth", cfg.scan.max_depth, cfg.sources.get("scan.max_depth", "default")),
+        ("scan.ignore", cfg.scan.ignore, cfg.sources.get("scan.ignore", "default")),
+        ("pull.branches", cfg.pull.branches, cfg.sources.get("pull.branches", "default")),
+        ("pull.remote", cfg.pull.remote, cfg.sources.get("pull.remote", "default")),
+        ("pull.allow_untracked", cfg.pull.allow_untracked, cfg.sources.get("pull.allow_untracked", "default")),
+        ("pull.exclude", cfg.pull.exclude, cfg.sources.get("pull.exclude", "default")),
+        ("pull.hooks", cfg.pull.hooks, cfg.sources.get("pull.hooks", "default")),
+        ("repos", cfg.repos, cfg.sources.get("repos", "default")),
+    ]
+    for setting, value, source in rows:
+        table.add_row(setting, repr(value), source)
+    console.print(table)

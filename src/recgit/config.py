@@ -200,6 +200,7 @@ class Config:
     pull: PullConfig = field(default_factory=PullConfig)
     repos: tuple[RepoOverride, ...] = ()
     path: Path | None = None  # the file it was read from, if any
+    sources: dict[str, str] = field(default_factory=dict)  # setting -> origin
 
     def __init__(
         self,
@@ -208,6 +209,7 @@ class Config:
         repos: tuple[RepoOverride, ...] | None = None,
         overrides: tuple[RepoOverride, ...] | None = None,
         path: Path | None = None,
+        sources: dict[str, str] | None = None,
     ) -> None:
         if scan is None:
             scan = ScanConfig()
@@ -217,30 +219,112 @@ class Config:
             repos = overrides
         if repos is None:
             repos = ()
+        if sources is None:
+            sources = {}
         object.__setattr__(self, "scan", scan)
         object.__setattr__(self, "pull", pull)
         object.__setattr__(self, "repos", tuple(repos))
         object.__setattr__(self, "path", path)
+        object.__setattr__(self, "sources", dict(sources))
 
     @property
     def overrides(self) -> tuple[RepoOverride, ...]:
         return self.repos
 
 
-def load_config(root: Path) -> Config:
-    """Read root/recgit.yaml, or return the defaults if there is none."""
-    path = root / CONFIG_FILE
+def _read_raw(path: Path) -> dict[str, Any] | None:
     if not path.is_file():
-        return Config()
+        return None
     try:
         data = yaml.safe_load(path.read_text()) or {}
     except yaml.YAMLError as e:
         raise ConfigError(f"{path}: not valid YAML: {e}") from e
     except OSError as e:
         raise ConfigError(f"{path}: {e.strerror}") from e
+    if not isinstance(data, dict):
+        raise ConfigError(f"{path}: the top level must be a mapping")
+    return data
+
+
+def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    result = dict(base)
+    for key, value in override.items():
+        if isinstance(value, dict) and isinstance(result.get(key), dict):
+            result[key] = _deep_merge(result[key], value)
+        else:
+            result[key] = value
+    return result
+
+
+def _leaf_sources(global_raw: dict[str, Any] | None, folder_raw: dict[str, Any] | None) -> dict[str, str]:
+    sources: dict[str, str] = {}
+
+    def walk(g: Any, f: Any, prefix: str) -> None:
+        keys: set[str] = set()
+        if isinstance(g, dict):
+            keys |= set(g)
+        if isinstance(f, dict):
+            keys |= set(f)
+        for key in keys:
+            dotted = f"{prefix}.{key}" if prefix else key
+            gv = g.get(key) if isinstance(g, dict) else None
+            fv = f.get(key) if isinstance(f, dict) else None
+            if isinstance(gv, dict) or isinstance(fv, dict):
+                walk(gv if isinstance(gv, dict) else {}, fv if isinstance(fv, dict) else {}, dotted)
+            else:
+                if isinstance(f, dict) and key in f:
+                    sources[dotted] = "folder"
+                elif isinstance(g, dict) and key in g:
+                    sources[dotted] = "global"
+
+    walk(global_raw or {}, folder_raw or {}, "")
+    # Normalize aliases to the canonical setting name.
+    for alias in ("hooks", "post_pull", "post_pull_hooks"):
+        if alias in sources and "pull.hooks" not in sources:
+            sources["pull.hooks"] = sources.pop(alias)
+    if "overrides" in sources and "repos" not in sources:
+        sources["repos"] = sources.pop("overrides")
+    return sources
+
+
+KNOWN_LEAVES = (
+    "scan.max_depth",
+    "scan.ignore",
+    "pull.branches",
+    "pull.remote",
+    "pull.allow_untracked",
+    "pull.exclude",
+    "pull.hooks",
+    "repos",
+)
+
+
+GLOBAL_CONFIG_PATH = Path.home() / ".config" / "recgit" / "config.yaml"
+
+
+def load_config(root: Path, global_path: Path | None = None) -> Config:
+    """Read settings from the global config (if any) and root/recgit.yaml.
+
+    The folder's recgit.yaml overrides the global config setting by setting;
+    anything neither sets falls back to the defaults.
+    """
+    if global_path is None:
+        global_path = GLOBAL_CONFIG_PATH
+    global_raw = _read_raw(global_path)
+    folder_path = root / CONFIG_FILE
+    folder_raw = _read_raw(folder_path)
+
+    if global_raw is None and folder_raw is None:
+        return Config()
+
+    merged_raw = _deep_merge(global_raw or {}, folder_raw or {})
+    path = folder_path if folder_raw is not None else global_path
+    sources = _leaf_sources(global_raw, folder_raw)
+    for leaf in KNOWN_LEAVES:
+        sources.setdefault(leaf, "default")
 
     try:
-        top = _section(data, "", {"scan", "pull", "repos", "overrides", "hooks", "post_pull", "post_pull_hooks"})
+        top = _section(merged_raw, "", {"scan", "pull", "repos", "overrides", "hooks", "post_pull", "post_pull_hooks"})
         scan = _section(top.get("scan"), "scan", {"max_depth", "ignore"})
         pull = _section(top.get("pull"), "pull", {"branches", "remote", "allow_untracked", "exclude", "hooks"})
         repos_raw = top.get("repos", top.get("overrides"))
@@ -263,6 +347,7 @@ def load_config(root: Path) -> Config:
             ),
             repos=repos,
             path=path,
+            sources=sources,
         )
     except ConfigError as e:
         raise ConfigError(f"{path}: {e}") from e
