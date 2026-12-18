@@ -136,7 +136,10 @@ class RepoStatus:
     path: Path
     branch: str | None  # None when HEAD is detached
     head: str  # short commit id
-    upstream: str | None
+    upstream: str | None  # the branch's upstream in git config
+    # What ahead and behind are counted against: <remote>/<branch> when a
+    # remote was asked for and that branch exists, otherwise the upstream.
+    compared_with: str | None = None
     ahead: int = 0
     behind: int = 0
     staged: int = 0
@@ -151,13 +154,16 @@ class RepoStatus:
 
     @property
     def needs_attention(self) -> bool:
-        no_upstream = self.branch is not None and self.upstream is None
+        no_upstream = self.branch is not None and self.compared_with is None
         return bool(
             self.has_changes or self.ahead or self.behind or self.stashes or no_upstream
         )
 
 
-def repo_status(repo: Path) -> RepoStatus:
+def repo_status(repo: Path, remote: str | None = None) -> RepoStatus:
+    """Read a repo's branch, changes and stashes. With remote, ahead and
+    behind are counted against <remote>/<branch> when it exists, whatever
+    the branch's upstream is; otherwise against the upstream."""
     out = git(repo, "status", "--porcelain=v2", "--branch")
     branch: str | None = None
     head = ""
@@ -184,12 +190,25 @@ def repo_status(repo: Path) -> RepoStatus:
         elif line.startswith("? "):
             untracked += 1
 
+    compared_with = upstream
+    if remote and branch and upstream != f"{remote}/{branch}":
+        target = f"{remote}/{branch}"
+        try:
+            git(repo, "rev-parse", "--verify", "--quiet", f"refs/remotes/{target}")
+        except GitError:
+            pass  # no such branch on that remote: keep the upstream's counts
+        else:
+            counts = git(repo, "rev-list", "--left-right", "--count", f"HEAD...{target}")
+            ahead, behind = map(int, counts.split())
+            compared_with = target
+
     stash_list = git(repo, "stash", "list")
     return RepoStatus(
         path=repo,
         branch=branch,
         head=head,
         upstream=upstream,
+        compared_with=compared_with,
         ahead=ahead,
         behind=behind,
         staged=staged,
@@ -200,16 +219,17 @@ def repo_status(repo: Path) -> RepoStatus:
     )
 
 
-def repo_statuses(repos: list[Path]) -> list[RepoStatus]:
+def repo_statuses(repos: list[Path], remote: str | None = None) -> list[RepoStatus]:
     """repo_status for every repo, read in parallel, in the same order."""
     with ThreadPoolExecutor(max_workers=STATUS_WORKERS) as pool:
-        return list(pool.map(repo_status, repos))
+        return list(pool.map(lambda repo: repo_status(repo, remote), repos))
 
 
 def fetch_all(
     repos: list[Path], remote: str | None = None, timeout: float = DEFAULT_FETCH_TIMEOUT
 ) -> dict[Path, str]:
-    """Fetch every repo in parallel. Worktrees share their main repo's
+    """Fetch every repo in parallel: remote in the repos that have it, git's
+    default remote in the others. Worktrees share their main repo's
     object store, so each shared git dir is fetched only once: fetching it
     twice at the same time fails on a lock. A fetch taking longer than
     timeout seconds is stopped. Returns {repo: error} for the fetches that
@@ -222,10 +242,13 @@ def fetch_all(
             common = str(repo)
         by_common_dir.setdefault(common, repo)
 
-    args = ["fetch", "--quiet", "--prune"] + ([remote] if remote else [])
-
     def fetch(repo: Path) -> tuple[Path, str | None]:
+        # Fetch the asked-for remote when the repo has it; otherwise git's
+        # default (the branch's upstream remote, or origin).
+        args = ["fetch", "--quiet", "--prune"]
         try:
+            if remote and remote in git(repo, "remote").split():
+                args.append(remote)
             git(repo, *args, timeout=timeout)
             return repo, None
         except GitError as e:

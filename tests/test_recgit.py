@@ -519,3 +519,49 @@ def test_shell_completion_script(cli):
     result = cli("--show-completion", "zsh")
     assert result.exit_code == 0, result.output
     assert "complete_zsh" in result.output
+
+
+# --- status uses pull.remote ----------------------------------------------------
+
+
+@pytest.fixture
+def two_remotes(origin, root, tmp_path):
+    """A repo whose main tracks origin/main, plus an "upstream" remote that is
+    3 commits ahead of origin."""
+    upstream = tmp_path / "upstream.git"
+    run(tmp_path, "clone", "--quiet", "--bare", str(origin.bare), str(upstream))
+    for i in range(3):
+        run(origin.seed, "commit", "--quiet", "--allow-empty", "-m", f"upstream {i}")
+    run(origin.seed, "push", "--quiet", str(upstream), "main")
+    repo = origin.clone(root / "repo")
+    run(repo, "remote", "add", "upstream", str(upstream))
+    return repo
+
+
+def test_status_counts_against_the_configured_remote(two_remotes, root, cli):
+    (root / CONFIG_FILE).write_text("pull:\n  remote: upstream\n")
+    result = cli("fetch", str(root))  # must fetch upstream for the 3 to show
+    assert result.exit_code == 0, result.output
+    assert cells(result.output, "repo")[3:] == ["-", "3", "tracks origin/main"]
+
+
+def test_status_without_config_counts_against_origin(two_remotes, root, cli):
+    result = cli("fetch", "--all", str(root))
+    assert cells(result.output, "repo")[3:] == ["-", "-", "ok"]
+
+
+def test_configured_remote_missing_falls_back_to_upstream(origin, root, cli):
+    origin.clone(root / "repo")
+    origin.advance(2)
+    (root / CONFIG_FILE).write_text("pull:\n  remote: upstream\n")
+    result = cli("fetch", str(root))
+    assert result.exit_code == 0, result.output
+    assert cells(result.output, "repo")[3:] == ["-", "2", ""]
+
+
+def test_repo_status_compared_with(two_remotes):
+    run(two_remotes, "fetch", "--quiet", "upstream")
+    s = repo_status(two_remotes, remote="upstream")
+    assert (s.upstream, s.compared_with, s.behind) == ("origin/main", "upstream/main", 3)
+    s = repo_status(two_remotes)
+    assert (s.compared_with, s.behind) == ("origin/main", 0)

@@ -39,8 +39,8 @@ pull:
   # Branches `recgit pull` may update. `recgit pull -b NAME` overrides this.
   branches: [main, develop]
 
-  # Remote to fast-forward from. A branch must track <remote>/<branch>, or
-  # nothing, to be pulled.
+  # Remote to fast-forward from, and that status and fetch compare with.
+  # A branch must track <remote>/<branch>, or nothing, to be pulled.
   remote: origin
 
   # Pull repos that have untracked files. Staged, modified and conflicted

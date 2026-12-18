@@ -36,7 +36,7 @@ Make what exists dependable before adding more.
   zsh.
   *Done when:* both work from an installed `recgit`.
 
-- [ ] **`status` uses `pull.remote`** (S)
+- [x] **`status` uses `pull.remote`** (S)
   Only `pull` reads the configured remote today. `fetch` should fetch it and
   `status` should compare against it, so a repo using `upstream` reports
   correctly.

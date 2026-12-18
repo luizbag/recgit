@@ -56,6 +56,12 @@ Only repos that need attention are listed, unless you pass `--all`. A repo
 needs attention when it has conflicted, staged, modified or untracked files,
 commits to push or pull, stashes, or a branch with no upstream.
 
+Push and Pull are counted against the branch of the same name on `origin`
+(or on `pull.remote` from [`recgit.yaml`](#configuration-recgityaml)), and
+`fetch` fetches that remote. A repo that doesn't have that remote, or that
+branch, is counted against its own upstream. When the two differ, Notes
+says which upstream the branch tracks.
+
 `status` doesn't contact any remote, so its Pull column only knows about
 commits from your last fetch. `fetch` updates every repo first: in parallel,
 and only once per repo when several worktrees share it.
@@ -109,7 +115,7 @@ scan:
 
 pull:
   branches: [main, develop]   # branches pull may update (-b overrides)
-  remote: origin              # remote to fast-forward from
+  remote: origin              # remote to pull from and compare with
   allow_untracked: false      # pull repos that have untracked files
   exclude: []                 # repos pull never updates
 ```

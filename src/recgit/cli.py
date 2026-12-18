@@ -139,8 +139,10 @@ def _notes(s: RepoStatus, fetch_error: str | None = None) -> str:
     notes = []
     if fetch_error:
         notes.append(f"[red]fetch failed: {fetch_error}[/]")
-    if s.branch is not None and s.upstream is None:
+    if s.branch is not None and s.compared_with is None:
         notes.append("[red]no upstream[/]")
+    elif s.upstream and s.compared_with != s.upstream:
+        notes.append(f"[dim]tracks {s.upstream}[/]")
     if s.stashes:
         notes.append(f"[dim]{s.stashes} stashed[/]")
     if not notes and not s.needs_attention:
@@ -149,16 +151,18 @@ def _notes(s: RepoStatus, fetch_error: str | None = None) -> str:
 
 
 def _show_status(root: Path, fetch: bool, show_all: bool, timeout: float = DEFAULT_FETCH_TIMEOUT) -> None:
-    repos = _repos_or_exit(root, _config_or_exit(root))
+    config = _config_or_exit(root)
+    remote = config.pull.remote
+    repos = _repos_or_exit(root, config)
 
     errors: dict[Path, str] = {}
     if fetch:
         with console.status(f"Fetching {len(repos)} repos..."):
-            errors = fetch_all(repos, timeout=timeout)
+            errors = fetch_all(repos, remote=remote, timeout=timeout)
 
     table = _table("Repository", "Branch", "Changes", "Push", "Pull", "Notes")
     attention = 0
-    for repo, s in zip(repos, repo_statuses(repos)):
+    for repo, s in zip(repos, repo_statuses(repos, remote)):
         flagged = s.needs_attention or repo in errors
         attention += flagged
         if flagged or show_all:
