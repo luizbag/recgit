@@ -277,6 +277,9 @@ def cli(monkeypatch: pytest.MonkeyPatch):
     import recgit.cli
 
     monkeypatch.setattr(recgit.cli, "console", Console(width=200, no_color=True, highlight=False))
+    monkeypatch.setattr(
+        recgit.cli, "err_console", Console(stderr=True, width=200, no_color=True, highlight=False)
+    )
     runner = CliRunner()
 
     def invoke(*args: str):
@@ -565,3 +568,299 @@ def test_repo_status_compared_with(two_remotes):
     assert (s.upstream, s.compared_with, s.behind) == ("origin/main", "upstream/main", 3)
     s = repo_status(two_remotes)
     assert (s.compared_with, s.behind) == ("origin/main", 0)
+
+
+# --- JSON output ----------------------------------------------------------------
+
+import json  # noqa: E402
+
+STATUS_KEYS = {
+    "repo", "path", "branch", "head", "upstream", "compared_with", "ahead", "behind",
+    "staged", "modified", "untracked", "conflicted", "stashes", "fetch_error",
+    "needs_attention",
+}
+
+
+def json_lines(result) -> dict[str, dict]:
+    """Parse stdout as JSON Lines, keyed by repo; stdout must hold nothing else."""
+    records = [json.loads(line) for line in result.stdout.splitlines()]
+    return {r["repo"]: r for r in records}
+
+
+def test_status_json(origin, root, cli):
+    dirty = origin.clone(root / "team" / "dirty")
+    (dirty / "f").write_text("changed\n")
+    (dirty / "new").write_text("x\n")
+    run(dirty, "commit", "--quiet", "--allow-empty", "-m", "local")
+    origin.advance(2)
+    origin.clone(root / "clean")
+    (root / CONFIG_FILE).write_text("scan:\n  max_depth: 3\n")  # a stderr message
+
+    result = cli("fetch", "--json", str(root))
+    assert result.exit_code == 0, result.output
+    records = json_lines(result)
+    assert list(records) == ["team/dirty"]  # like the table: clean repos need --all
+    r = records["team/dirty"]
+    assert set(r) == STATUS_KEYS
+    assert r == r | {
+        "path": str(dirty),
+        "branch": "main",
+        "upstream": "origin/main",
+        "compared_with": "origin/main",
+        "ahead": 1,
+        "behind": 2,
+        "staged": 0,
+        "modified": 1,
+        "untracked": 1,
+        "conflicted": 0,
+        "stashes": 0,
+        "fetch_error": None,
+        "needs_attention": True,
+    }
+    assert len(r["head"]) == 7
+    assert "Using" in result.stderr
+
+    records = json_lines(cli("status", "--json", "--all", str(root)))
+    assert records["clean"]["needs_attention"] is False
+
+
+def test_status_json_reports_fetch_errors_and_detached_head(origin, root, cli):
+    stuck = origin.clone(root / "stuck")
+    run(stuck, "remote", "set-url", "origin", "ext::sh -c sleep% 30")
+    detached = origin.clone(root / "detached")
+    run(detached, "checkout", "--quiet", "--detach")
+
+    records = json_lines(cli("fetch", "--json", "--all", "-t", "1", str(root)))
+    assert records["stuck"]["fetch_error"] == "timed out after 1s"
+    assert records["stuck"]["needs_attention"] is True
+    assert records["detached"]["branch"] is None
+
+
+def test_pull_json(origin, root, cli):
+    origin.clone(root / "behind")
+    dirty = origin.clone(root / "dirty")
+    (dirty / "f").write_text("changed\n")
+    stuck = origin.clone(root / "stuck")
+    run(stuck, "remote", "set-url", "origin", "ext::sh -c sleep% 30")
+    origin.advance(2)
+
+    result = cli("pull", "--json", "--dry-run", "-t", "1", str(root))
+    assert result.exit_code == 1  # the stuck fetch failed
+    records = json_lines(result)
+    assert records["behind"] == {
+        "repo": "behind",
+        "path": str(root / "behind"),
+        "branch": "main",
+        "outcome": "would_pull",
+        "commits": 2,
+        "detail": None,
+    }
+    assert (records["dirty"]["outcome"], records["dirty"]["detail"]) == ("skipped", "has changes to commit")
+    assert records["stuck"]["outcome"] == "failed"
+
+
+def test_json_with_no_repos_prints_nothing_on_stdout(root, cli):
+    result = cli("status", "--json", str(root))
+    assert result.exit_code == 0
+    assert result.stdout == ""
+    assert "No git repos found" in result.stderr
+
+
+# --- exit codes -----------------------------------------------------------------
+
+
+def test_check_exits_1_only_when_something_needs_attention(origin, root, cli):
+    repo = origin.clone(root / "repo")
+    assert cli("status", "--check", str(root)).exit_code == 0
+    assert cli("status", str(root)).exit_code == 0
+
+    (repo / "new").write_text("x\n")
+    assert cli("status", "--check", str(root)).exit_code == 1
+    assert cli("status", "--check", "--json", str(root)).exit_code == 1
+    assert cli("status", str(root)).exit_code == 0  # without --check, still 0
+    (repo / "new").unlink()
+
+    origin.advance(1)
+    assert cli("status", "--check", str(root)).exit_code == 0  # not fetched yet
+    assert cli("fetch", "--check", str(root)).exit_code == 1
+
+
+def test_check_counts_a_failed_fetch(origin, root, cli):
+    stuck = origin.clone(root / "stuck")
+    run(stuck, "remote", "set-url", "origin", "ext::sh -c sleep% 30")
+    assert cli("fetch", "--check", "-t", "1", str(root)).exit_code == 1
+
+
+def test_invalid_config_exits_2(root, cli):
+    (root / CONFIG_FILE).write_text("nope: 1\n")
+    assert cli("status", "--check", str(root)).exit_code == 2
+
+
+# --- filters and grouping -------------------------------------------------------
+
+from recgit.git import RepoFilter, RepoStatus  # noqa: E402
+
+
+def make_status(**kw) -> RepoStatus:
+    return RepoStatus(path=Path("x"), branch=kw.pop("branch", "main"), head="abc1234",
+                      upstream="origin/main", compared_with="origin/main", **kw)
+
+
+@pytest.mark.parametrize(
+    ("filt", "status", "expected"),
+    [
+        (RepoFilter(), make_status(), True),
+        (RepoFilter(dirty=True), make_status(untracked=1), True),
+        (RepoFilter(dirty=True), make_status(conflicted=1), True),
+        (RepoFilter(dirty=True), make_status(ahead=1), False),
+        (RepoFilter(dirty=True, behind=True), make_status(behind=2), True),  # either
+        (RepoFilter(dirty=True, behind=True), make_status(ahead=1), False),
+        (RepoFilter(ahead=True), make_status(ahead=1), True),
+        (RepoFilter(branches=("develop",)), make_status(branch="develop"), True),
+        (RepoFilter(branches=("feature/*",)), make_status(branch="feature/x"), True),
+        (RepoFilter(branches=("feature/*",)), make_status(branch="main"), False),
+        (RepoFilter(branches=("main",)), make_status(branch=None), False),
+        # --branch narrows the state filters
+        (RepoFilter(dirty=True, branches=("develop",)), make_status(branch="develop", modified=1), True),
+        (RepoFilter(dirty=True, branches=("develop",)), make_status(branch="main", modified=1), False),
+        (RepoFilter(dirty=True, branches=("develop",)), make_status(branch="develop"), False),
+    ],
+)
+def test_repo_filter(filt, status, expected):
+    assert filt.matches(status) is expected
+
+
+@pytest.fixture
+def mixed(origin, root):
+    """dirty (modified), ahead (local commit), behind (after fetch), feat (on
+    feature/x, clean) and clean."""
+    dirty = origin.clone(root / "team" / "dirty")
+    (dirty / "f").write_text("changed\n")
+    ahead = origin.clone(root / "team" / "ahead")
+    run(ahead, "commit", "--quiet", "--allow-empty", "-m", "local")
+    behind = origin.clone(root / "behind")
+    feat = origin.clone(root / "feat")
+    run(feat, "checkout", "--quiet", "-b", "feature/x")
+    run(feat, "push", "--quiet", "-u", "origin", "feature/x")
+    origin.advance(1)
+    run(behind, "fetch", "--quiet")
+    origin.clone(root / "clean")
+    return root
+
+
+def listed(result) -> set[str]:
+    return set(json_lines(result))
+
+
+def test_status_filters(mixed, cli):
+    root = str(mixed)
+    assert listed(cli("status", "--json", "--dirty", root)) == {"team/dirty"}
+    assert listed(cli("status", "--json", "--ahead", root)) == {"team/ahead"}
+    assert listed(cli("status", "--json", "--behind", root)) == {"behind"}  # the only one fetched
+    assert listed(cli("status", "--json", "--dirty", "--ahead", root)) == {"team/dirty", "team/ahead"}
+    # --branch lists clean repos too, with --all
+    assert listed(cli("status", "--json", "--all", "-b", "feature/*", root)) == {"feat"}
+    assert listed(cli("status", "--json", "--all", "-b", "main", "--dirty", root)) == {"team/dirty"}
+
+
+def test_filtered_summary_and_check(mixed, cli):
+    result = cli("status", "--dirty", "--check", str(mixed))
+    assert result.exit_code == 1
+    assert "1 of 5 repos match: 1 need attention, 0 clean and in sync." in result.output
+    result = cli("status", "--all", "-b", "feature/*", "--check", str(mixed))
+    assert result.exit_code == 0
+    assert "1 of 5 repos match: 0 need attention, 1 clean and in sync." in result.output
+
+
+def test_fetch_filters_after_fetching(origin, root, cli):
+    origin.clone(root / "behind")
+    origin.clone(root / "clean")
+    origin.advance(1)
+    run(root / "clean", "pull", "--quiet", "--ff-only")
+    assert listed(cli("status", "--json", "--behind", str(root))) == set()  # not fetched yet
+    assert listed(cli("fetch", "--json", "--behind", str(root))) == {"behind"}
+
+
+def test_pull_filters_choose_repos_before_fetching(origin, root, cli):
+    origin.clone(root / "fetched")
+    origin.clone(root / "unfetched")
+    origin.advance(2)
+    run(root / "fetched", "fetch", "--quiet")
+
+    result = cli("pull", "--json", "--behind", str(root))
+    assert result.exit_code == 0, result.output
+    records = json_lines(result)
+    assert list(records) == ["fetched"]
+    assert records["fetched"]["outcome"] == "pulled"
+    assert repo_status(root / "unfetched").behind == 0  # left alone
+
+    result = cli("pull", "--behind", str(root))
+    assert "No repos match the filters." in result.output
+
+
+def test_group_shows_repos_under_their_folder(mixed, cli):
+    result = cli("status", "--all", "--group", str(mixed))
+    assert result.exit_code == 0, result.output
+    names = [cells_of[0] for cells_of in (
+        [c.strip() for c in line.strip().strip("│").split("│")]
+        for line in result.output.splitlines() if line.startswith("│")
+    )]
+    assert names == ["Repository", "behind", "clean", "feat", "team/", "ahead", "dirty"]
+    assert "│   ahead" in result.output  # indented under team/
+
+
+def test_group_fits_80_columns(mixed, monkeypatch):
+    from rich.console import Console
+
+    import recgit.cli
+
+    long = mixed / "a-folder-with-a-rather-long-name" / "and-a-repository-with-one-too"
+    run(mixed / "team" / "dirty", "checkout", "--quiet", "-b", "feature/a-really-long-branch-name-here")
+    subprocess.run(["git", "clone", "--quiet", str(mixed / "clean"), str(long)], check=True)
+    monkeypatch.setattr(recgit.cli, "console", Console(width=80, no_color=True))
+    for args in (["status", "--all", "--group"], ["pull", "--dry-run", "--group"]):
+        result = CliRunner().invoke(app, [*args, str(mixed)])
+        widths = [len(line) for line in result.stdout.splitlines()]
+        assert max(widths) <= 80, result.stdout
+        assert "and-a-repository-with-one-too" in result.stdout
+
+
+# --- one-line summary -----------------------------------------------------------
+
+
+def test_quiet_prints_one_line(mixed, cli):
+    (mixed / CONFIG_FILE).write_text("scan:\n  max_depth: 3\n")
+    result = cli("status", "-q", str(mixed))
+    assert result.exit_code == 0, result.output
+    # team/dirty has changes, team/ahead a commit to push, behind a commit
+    # to pull; feat and clean need no attention.
+    assert result.stdout == "1 dirty · 1 to push · 1 to pull\n"
+    assert result.stderr == ""  # no "Using recgit.yaml" in a prompt
+
+
+def test_quiet_prints_nothing_when_clean(origin, root, cli):
+    origin.clone(root / "repo")
+    result = cli("status", "-q", "--check", str(root))
+    assert (result.exit_code, result.stdout) == (0, "")
+
+
+def test_quiet_counts_what_check_counts(origin, root, cli):
+    repo = origin.clone(root / "repo")
+    (repo / "f").write_text("stash me\n")
+    run(repo, "stash", "--quiet")
+    local = origin.clone(root / "local")
+    run(local, "checkout", "--quiet", "-b", "mine")
+    result = cli("status", "-q", "--check", str(root))
+    assert result.exit_code == 1
+    assert result.stdout == "1 no upstream · 1 stashed\n"
+
+
+def test_quiet_with_filters_and_fetch_errors(mixed, cli):
+    stuck = mixed / "team" / "dirty"
+    run(stuck, "remote", "set-url", "origin", "ext::sh -c sleep% 30")
+    result = cli("fetch", "-q", "--dirty", "-t", "1", str(mixed))
+    assert result.stdout == "1 dirty · 1 fetch failed\n"
+
+
+def test_quiet_and_json_conflict(root, cli):
+    assert cli("status", "-q", "--json", str(root)).exit_code == 2

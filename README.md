@@ -31,6 +31,12 @@ recgit pull --dry-run      # show what pull would do, change nothing
 recgit pull                # fast-forward the repos it is safe to update
 recgit pull -b main -b release   # choose which branches may be pulled
 recgit init                # write a recgit.yaml to customise the folder
+recgit status --json       # one JSON object per repo, for scripts
+recgit status --check      # exit 1 if any repo needs attention
+recgit status --dirty --behind    # only repos with changes or commits to pull
+recgit status -a -b 'feature/*'   # every repo on a feature branch
+recgit fetch --group       # repos under their parent folder
+recgit status -q           # one line, e.g. "3 dirty · 2 to push", for a prompt
 ```
 
 `recgit --help` and `recgit <command> --help` list every option, and
@@ -92,6 +98,96 @@ changed in [`recgit.yaml`](#configuration-recgityaml).
 The update is `git merge --ff-only`: it never creates a merge commit or
 rebases, whatever your `pull.rebase` setting says. It doesn't update
 submodules or reinstall dependencies.
+
+### Filters and grouping
+
+These options narrow the list for `status` and `fetch`:
+
+| Option | Only repos that |
+|---|---|
+| `--dirty` | have staged, modified, conflicted or untracked files |
+| `--ahead` | have commits to push |
+| `--behind` | have commits to pull |
+| `--branch NAME`, `-b` | are on that branch; patterns like `feature/*` work, and it can be repeated |
+
+`--dirty`, `--ahead` and `--behind` together match repos in any of those
+states, and `--branch` narrows that further: `--dirty --behind -b develop`
+lists repos on `develop` that have changes or commits to pull. Clean repos
+still need `--all` to be listed, and the summary counts only the repos that
+match, as does `--check`.
+
+`fetch` fetches every repo and then filters, so `--behind` counts are
+current. `pull` takes `--dirty`, `--ahead` and `--behind` too, and leaves
+other repos alone. It chooses them before it fetches, so run `recgit fetch`
+first for current `--behind` counts. (`pull -b` keeps its own meaning: the
+branches that may be pulled.)
+
+`--group` (`-g`) shows repos under a header row for their parent folder,
+instead of repeating the folder on every row. It works with `status`,
+`fetch` and `pull`, and has no effect on `--json`.
+
+### One-line summary
+
+`recgit status -q` prints a single line counting the repos that need
+attention, or nothing when all are clean, for a shell prompt or status bar:
+
+```
+3 dirty · 2 to push · 5 to pull · 1 no upstream · 1 stashed
+```
+
+Only the parts that apply are shown. It doesn't fetch (add `--fetch` if you
+want it to, which adds `fetch failed` counts), prints no `Using recgit.yaml`
+message, and works with the filters and `--check`. On 400 repos it takes
+about a second.
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | done; with `--check`, every repo is clean and in sync |
+| 1 | with `--check`, at least one repo needs attention; for `pull`, at least one repo failed |
+| 2 | invalid `recgit.yaml` or command-line options |
+
+`status --check` and `fetch --check` still print the table, or JSON with
+`--json`:
+
+```bash
+recgit status --check > /dev/null && echo "all clean"
+```
+
+### JSON output
+
+`status`, `fetch` and `pull` take `--json` to print one JSON object per
+line ([JSON Lines](https://jsonlines.org)) instead of a table. They list
+the same repos as the table, so add `--all` to `status` or `fetch` to get
+every repo. Messages such as `Using recgit.yaml` go to stderr, so stdout
+holds only JSON.
+
+```bash
+recgit fetch --json | jq -r 'select(.behind > 0) | .path'
+recgit pull --dry-run --json | jq -r 'select(.outcome == "skipped") | "\(.repo): \(.detail)"'
+```
+
+`status` and `fetch` objects:
+
+| Field | Value |
+|---|---|
+| `repo` | path relative to the scanned folder |
+| `path` | absolute path |
+| `branch` | current branch, or `null` for a detached HEAD |
+| `head` | short commit id |
+| `upstream` | the branch's upstream, e.g. `origin/main`, or `null` |
+| `compared_with` | what `ahead` and `behind` count against, or `null` |
+| `ahead`, `behind` | commits to push and to pull |
+| `staged`, `modified`, `untracked`, `conflicted` | file counts |
+| `stashes` | number of stashes |
+| `fetch_error` | why the fetch failed, or `null` |
+| `needs_attention` | whether the table would list it without `--all` |
+
+`pull` objects have `repo`, `path` and `branch` as above, plus `outcome`
+(`pulled`, `would_pull`, `up_to_date`, `skipped` or `failed`), `commits`
+(the number pulled, or that would be) and `detail` (why it was skipped or
+failed, or `null`). `pull` still exits 1 when any repo failed.
 
 ### What gets scanned
 

@@ -45,26 +45,26 @@ Make what exists dependable before adding more.
 
 ## Milestone 2: Output for scripts and quick checks
 
-- [ ] **`--json` output** (S)
+- [x] **`--json` output** (S)
   `status`, `fetch` and `pull` can print one JSON object per repo instead of
   a table, with every field the table shows plus the full path.
   *Done when:* the output parses with `jq`, and its shape is covered by
   tests and documented in the README.
 
-- [ ] **Meaningful exit codes** (S)
+- [x] **Meaningful exit codes** (S)
   `recgit status --check` exits 1 when any repo needs attention, and 0 when
   everything is clean and in sync. `pull` already exits 1 on failures.
   *Done when:* `recgit status --check && echo all clean` works in a script,
   and the exit codes are documented.
 
-- [ ] **Filters and grouping** (M)
+- [x] **Filters and grouping** (M)
   `--dirty`, `--ahead`, `--behind` and `--branch NAME` narrow the list.
   `--group` shows repos under their parent folder, instead of repeating it
   on every row.
   *Done when:* the filters combine (`--dirty --behind` means either), work
   for `status`, `fetch` and `pull`, and grouping fits in 80 columns.
 
-- [ ] **One-line summary** (S)
+- [x] **One-line summary** (S)
   `recgit status -q` prints a single line, e.g. `3 dirty · 2 to push · 5 to
   pull`, or nothing when all is clean, for a shell prompt or status bar.
   *Done when:* it runs without fetching and stays quick on large folders.
