@@ -4,6 +4,20 @@ All notable changes to recgit, newest first. This file is generated from
 the commit history by [git-cliff](https://git-cliff.org): don't edit it by
 hand, see "Commits and the changelog" in the README.
 
+## [1.3.0] - 2026-12-18
+
+### Features
+
+- Add per-repo config
+- Add post-pull hooks
+- Add global config
+- Add submodule updates after pull
+- Add scan.include and skip hidden folders
+
+### Documentation
+
+- Tick completed Milestone 3 items
+
 ## [1.2.0] - 2026-12-18
 
 ### Features
@@ -12,6 +26,10 @@ hand, see "Commits and the changelog" in the README.
 - Add --check to status and fetch
 - Add filters and grouping
 - Add a one-line summary with status -q
+
+### Documentation
+
+- Update changelog for v1.2.0
 
 ## [1.1.0] - 2026-12-18
 
