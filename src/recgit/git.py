@@ -17,6 +17,7 @@ from recgit.config import (
     PullConfig,
     ScanConfig,
     matches_any,
+    path_matches,
     resolve_pull_policy,
     RepoOverride,
     _repo_overrides,
@@ -335,6 +336,15 @@ class PullResult:
     branch: str | None = None  # None when HEAD is detached
     override: str | None = None  # matched per-repo override pattern, if any
     applied: tuple[str, ...] = ()  # pull settings the override changed
+    hook_error: str | None = None  # post-pull hook failure, if any
+
+    @property
+    def hook(self) -> str | None:
+        return self.hook_error
+
+    @property
+    def hooks_failed(self) -> bool:
+        return self.hook_error is not None
 
 
 def pull_blocker(repo: Path, policy: PullConfig, status: RepoStatus | None = None) -> str | None:
@@ -367,7 +377,7 @@ def pull_blocker(repo: Path, policy: PullConfig, status: RepoStatus | None = Non
     return None
 
 
-def fast_forward(repo: Path, remote: str, dry_run: bool) -> PullResult:
+def fast_forward(repo: Path, remote: str, dry_run: bool, hooks: tuple[Any, ...] = ()) -> PullResult:
     """Fast-forward the current branch to <remote>/<branch>, after the repo
     passed pull_blocker and the remote was fetched. Never merges or rebases,
     whatever pull.rebase says, and skips the repo if it has commits to push."""
@@ -388,12 +398,50 @@ def fast_forward(repo: Path, remote: str, dry_run: bool) -> PullResult:
         return PullResult(repo, PullOutcome.UP_TO_DATE)
     if dry_run:
         return PullResult(repo, PullOutcome.WOULD_PULL, commits=behind)
+    old_head = git(repo, "rev-parse", "HEAD")
     try:
         git(repo, "merge", "--ff-only", "--quiet", target)
     except GitError as e:
         return PullResult(repo, PullOutcome.FAILED, str(e))
-    return PullResult(repo, PullOutcome.PULLED, commits=behind)
+    new_head = git(repo, "rev-parse", "HEAD")
+    changed: list[str] = []
+    if old_head and new_head and old_head != new_head:
+        changed = git(repo, "diff", "--name-only", f"{old_head}..{new_head}").splitlines()
 
+    hook_error: str | None = None
+    if hooks and not dry_run:
+        failures: list[str] = []
+        for hook in hooks:
+            if hook.files and not any(
+                path_matches(changed_file, pattern)
+                for changed_file in changed
+                for pattern in hook.files
+            ):
+                continue
+            try:
+                proc = subprocess.run(
+                    hook.run,
+                    shell=True,
+                    cwd=str(repo),
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    timeout=300,
+                )
+            except Exception as e:  # noqa: BLE001
+                failures.append(f"{hook.run}: {e}")
+                continue
+            if proc.returncode != 0:
+                lines = (proc.stderr or proc.stdout or "").strip().splitlines()
+                detail = lines[0] if lines else f"exit {proc.returncode}"
+                failures.append(f"{hook.run}: {detail}")
+        if failures:
+            hook_error = "; ".join(failures)
+
+    result = PullResult(repo, PullOutcome.PULLED, commits=behind)
+    result.hook_error = hook_error
+    return result
 
 def pull_all(
     repos: list[Path],
@@ -456,7 +504,7 @@ def pull_all(
         elif repo in fetch_errors:
             r = PullResult(repo, PullOutcome.FAILED, f"fetch failed: {fetch_errors[repo]}")
         else:
-            r = fast_forward(repo, effective_policy[repo].remote, dry_run)
+            r = fast_forward(repo, effective_policy[repo].remote, dry_run, hooks=effective_policy[repo].hooks)
         r.branch = statuses[repo].branch
         r.override = match
         r.applied = applied

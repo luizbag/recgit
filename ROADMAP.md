@@ -78,7 +78,7 @@ Make what exists dependable before adding more.
   *Done when:* overrides use the same patterns as `exclude`, the most
   specific match wins, and `pull` reports which settings it applied.
 
-- [ ] **Post-pull hooks** (M)
+- [x] **Post-pull hooks** (M)
   Run a command after a pull, only when certain files changed in the pulled
   commits, e.g. `npm install` when `package-lock.json` changed, or `uv sync`
   when `uv.lock` changed.

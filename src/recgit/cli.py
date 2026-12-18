@@ -280,6 +280,9 @@ def _pull_record(r: PullResult, root: Path) -> dict:
         "detail": r.detail or None,
         "override": r.override,
         "applied": list(r.applied),
+        "hook_error": r.hook_error,
+        "hook": r.hook,
+        "hooks_failed": r.hooks_failed,
     }
 
 
@@ -290,6 +293,8 @@ def _details_with_override(r: PullResult) -> str:
         if r.override:
             info = f"{info} ({r.override})"
         detail = f"{detail}; {info}" if detail else info
+    if r.hook_error:
+        detail = f"{detail}; hook failed: {r.hook_error}" if detail else f"hook failed: {r.hook_error}"
     return detail
 
 

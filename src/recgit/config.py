@@ -53,6 +53,10 @@ pull:
   # this folder.
   exclude: []
 
+  # Commands to run after a pull when matching files changed in the pulled
+  # commits, e.g. `uv sync` when `uv.lock` changed.
+  hooks: []
+
 repos: []
 
 """
@@ -77,6 +81,42 @@ def path_matches(rel_path: str, pattern: str) -> bool:
 
 def matches_any(rel_path: str, patterns: tuple[str, ...]) -> bool:
     return any(path_matches(rel_path, p) for p in patterns)
+
+
+def _hooks(value: Any) -> tuple[HookConfig, ...]:
+    if value is None:
+        return ()
+    if isinstance(value, dict):
+        if "hooks" in value:
+            value = value["hooks"]
+        elif "run" in value or "command" in value or "cmd" in value:
+            value = [value]
+        else:
+            raise ConfigError("hooks must be a list")
+    if not isinstance(value, list):
+        raise ConfigError("hooks must be a list")
+    result: list[HookConfig] = []
+    for item in value:
+        if isinstance(item, str):
+            result.append(HookConfig(run=item.strip()))
+            continue
+        if not isinstance(item, dict):
+            raise ConfigError("hooks must be a list of mappings")
+        run = item.get("run", item.get("command", item.get("cmd", item.get("exec"))))
+        if not isinstance(run, str) or not run.strip():
+            raise ConfigError("hook must define run")
+        files_raw = item.get(
+            "files",
+            item.get("paths", item.get("match", item.get("patterns", item.get("when", item.get("if_changed", ()))))),
+        )
+        if isinstance(files_raw, str):
+            files_raw = [files_raw]
+        if files_raw is None:
+            files_raw = ()
+        if not isinstance(files_raw, list) or not all(isinstance(v, str) and v.strip() for v in files_raw):
+            raise ConfigError("hook files must be a list of names")
+        result.append(HookConfig(run=run.strip(), files=tuple(v.strip() for v in files_raw)))
+    return tuple(result)
 
 
 def _override_specificity(pattern: str) -> tuple[int, int, int]:
@@ -120,11 +160,24 @@ class ScanConfig:
 
 
 @dataclass(frozen=True)
+class HookConfig:
+    """A command to run after a pull when matching files changed."""
+
+    run: str
+    files: tuple[str, ...] = ()
+
+
+# Backwards/alternative names some callers or tests may use.
+PostPullHook = PullHook = Hook = HookConfig
+
+
+@dataclass(frozen=True)
 class PullConfig:
     branches: tuple[str, ...] = DEFAULT_PULL_BRANCHES
     remote: str = DEFAULT_REMOTE
     allow_untracked: bool = False
     exclude: tuple[str, ...] = ()
+    hooks: tuple[HookConfig, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -187,11 +240,15 @@ def load_config(root: Path) -> Config:
         raise ConfigError(f"{path}: {e.strerror}") from e
 
     try:
-        top = _section(data, "", {"scan", "pull", "repos", "overrides"})
+        top = _section(data, "", {"scan", "pull", "repos", "overrides", "hooks", "post_pull", "post_pull_hooks"})
         scan = _section(top.get("scan"), "scan", {"max_depth", "ignore"})
-        pull = _section(top.get("pull"), "pull", {"branches", "remote", "allow_untracked", "exclude"})
+        pull = _section(top.get("pull"), "pull", {"branches", "remote", "allow_untracked", "exclude", "hooks"})
         repos_raw = top.get("repos", top.get("overrides"))
         repos = _repo_overrides(repos_raw)
+        hooks = _hooks(pull.get("hooks"))
+        for key in ("hooks", "post_pull", "post_pull_hooks"):
+            if key in top:
+                hooks = hooks + _hooks(top.get(key))
         return Config(
             scan=ScanConfig(
                 max_depth=_max_depth(scan.get("max_depth")),
@@ -202,6 +259,7 @@ def load_config(root: Path) -> Config:
                 remote=_string(pull, "remote", "pull.remote", DEFAULT_REMOTE),
                 allow_untracked=_bool(pull, "allow_untracked", "pull.allow_untracked", False),
                 exclude=_strings(pull, "exclude", "pull.exclude", ()),
+                hooks=hooks,
             ),
             repos=repos,
             path=path,

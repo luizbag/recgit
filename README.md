@@ -214,6 +214,7 @@ pull:
   remote: origin              # remote to pull from and compare with
   allow_untracked: false      # pull repos that have untracked files
   exclude: []                 # repos pull never updates
+  hooks: []                   # post-pull commands, run when matching files changed
 
 repos: []  # per-repo pull overrides, matched like pull.exclude:
 #  - match: team/legacy
@@ -235,6 +236,11 @@ Patterns in `scan.ignore` and `pull.exclude` work the same way:
 
 Setting `scan.ignore` replaces the defaults, so keep the ones you still
 want.
+
+Post-pull hooks: entries in `pull.hooks` (or top-level `hooks`) run a
+command after a successful pull when any of its `files` patterns match a
+file changed in the pulled commits. A failing hook is reported but doesn't
+undo the pull, and hooks never run on a dry run.
 
 Some checks can't be turned off: recgit never pulls a repo with staged,
 modified or conflicted files, an operation in progress, or commits to push,
