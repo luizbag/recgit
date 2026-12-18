@@ -69,7 +69,50 @@ Make what exists dependable before adding more.
   pull`, or nothing when all is clean, for a shell prompt or status bar.
   *Done when:* it runs without fetching and stays quick on large folders.
 
-## Milestone 3: New commands
+## Milestone 3: Config growth
+
+- [x] **Per-repo overrides** (M)
+  A `repos:` section in `recgit.yaml` overrides pull settings for matching
+  repos, e.g. a repo that pulls `master`, or one that allows untracked
+  files.
+  *Done when:* overrides use the same patterns as `exclude`, the most
+  specific match wins, and `pull` reports which settings it applied.
+
+- [ ] **Post-pull hooks** (M)
+  Run a command after a pull, only when certain files changed in the pulled
+  commits, e.g. `npm install` when `package-lock.json` changed, or `uv sync`
+  when `uv.lock` changed.
+  *Done when:* hooks are set in `recgit.yaml`, run only after a real pull
+  (not a dry run), and a failing hook is reported without undoing the pull.
+
+- [ ] **Global config** (S)
+  Defaults from `~/.config/recgit/config.yaml`, which the folder's
+  `recgit.yaml` overrides setting by setting.
+  *Done when:* the precedence is documented and tested, and
+  `recgit config` shows the settings in effect and where each came from.
+
+- [ ] **Submodule updates** (S)
+  An opt-in `pull.submodules: true` runs `git submodule update --init
+  --recursive` after a successful fast-forward.
+  *Done when:* a repo with submodules has them at the right commits after
+  `recgit pull`.
+
+- [ ] **`scan.include` and hidden folders** (M)
+  An `include:` list in `recgit.yaml` limits scanning to matching folders
+  (the inverse of `ignore`), so recgit only looks where you want it.
+  By default, folders whose name starts with `.` (other than `.git`) are
+  not descended into, keeping caches and tool directories out of the way.
+  *Done when:* `scan.include` narrows discovery like `scan.ignore` widens
+  it, hidden folders are skipped unless explicitly included, and both are
+  documented and tested.
+
+- [ ] **Wildcard patterns in `scan.ignore` and `scan.include`** (S)
+  Allow glob wildcards (`*`, `?`, `**`) in ignore/include entries, not just
+  plain names and paths, e.g. `**/tmp-*` or `projects/*/legacy`.
+  *Done when:* patterns are matched with the same rules as `pull.exclude`,
+  and the README and `recgit init` template show examples.
+
+## Milestone 4: New commands
 
 - [ ] **`recgit prune`** (M)
   List local branches that are fully merged into `develop` or `main`, or
@@ -108,34 +151,6 @@ Make what exists dependable before adding more.
   flags repos that exist on disk but aren't in the list.
   *Done when:* a fresh machine gets the whole folder set up with `recgit
   clone`, and a second run does nothing.
-
-## Milestone 4: Config growth
-
-- [ ] **Per-repo overrides** (M)
-  A `repos:` section in `recgit.yaml` overrides pull settings for matching
-  repos, e.g. a repo that pulls `master`, or one that allows untracked
-  files.
-  *Done when:* overrides use the same patterns as `exclude`, the most
-  specific match wins, and `pull` reports which settings it applied.
-
-- [ ] **Post-pull hooks** (M)
-  Run a command after a pull, only when certain files changed in the pulled
-  commits, e.g. `npm install` when `package-lock.json` changed, or `uv sync`
-  when `uv.lock` changed.
-  *Done when:* hooks are set in `recgit.yaml`, run only after a real pull
-  (not a dry run), and a failing hook is reported without undoing the pull.
-
-- [ ] **Global config** (S)
-  Defaults from `~/.config/recgit/config.yaml`, which the folder's
-  `recgit.yaml` overrides setting by setting.
-  *Done when:* the precedence is documented and tested, and
-  `recgit config` shows the settings in effect and where each came from.
-
-- [ ] **Submodule updates** (S)
-  An opt-in `pull.submodules: true` runs `git submodule update --init
-  --recursive` after a successful fast-forward.
-  *Done when:* a repo with submodules has them at the right commits after
-  `recgit pull`.
 
 ## Milestone 5: Git flow awareness
 

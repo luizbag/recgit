@@ -214,6 +214,12 @@ pull:
   remote: origin              # remote to pull from and compare with
   allow_untracked: false      # pull repos that have untracked files
   exclude: []                 # repos pull never updates
+
+repos: []  # per-repo pull overrides, matched like pull.exclude:
+#  - match: team/legacy
+#    pull:
+#      branches: [master]
+#      allow_untracked: true
 ```
 
 Every setting is optional; leave out what you don't want to change.

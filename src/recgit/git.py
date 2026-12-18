@@ -11,8 +11,16 @@ from dataclasses import dataclass
 from enum import Enum
 from fnmatch import fnmatchcase
 from pathlib import Path
+from typing import Any
 
-from recgit.config import PullConfig, ScanConfig, matches_any
+from recgit.config import (
+    PullConfig,
+    ScanConfig,
+    matches_any,
+    resolve_pull_policy,
+    RepoOverride,
+    _repo_overrides,
+)
 
 # Files in the git dir that mean an operation is half done.
 IN_PROGRESS_MARKERS = (
@@ -111,6 +119,20 @@ def relative(path: Path, root: Path) -> str:
     return path.relative_to(root).as_posix()
 
 
+def _is_git_repo(path: Path) -> bool:
+    """Whether path is a usable git worktree/clone.
+
+    A folder may contain a `.git` entry that is empty or malformed (for
+    example left behind by a tool's cache); such folders are not repos and
+    must not crash a scan. Ask git itself, since it is the source of truth.
+    """
+    try:
+        git(path, "rev-parse", "--git-dir")
+    except GitError:
+        return False
+    return True
+
+
 def find_repos(root: Path, scan: ScanConfig = ScanConfig()) -> list[Path]:
     """Every folder under root with a .git entry (a directory for clones, a
     file for worktrees), down to scan.max_depth and skipping folders that
@@ -118,7 +140,7 @@ def find_repos(root: Path, scan: ScanConfig = ScanConfig()) -> list[Path]:
     repos = []
     for dirpath, dirnames, filenames in os.walk(root):
         here = Path(dirpath)
-        if ".git" in dirnames or ".git" in filenames:
+        if (".git" in dirnames or ".git" in filenames) and _is_git_repo(here):
             repos.append(here)
         depth = len(here.relative_to(root).parts)
         if scan.max_depth is not None and depth >= scan.max_depth:
@@ -311,6 +333,8 @@ class PullResult:
     detail: str = ""
     commits: int = 0
     branch: str | None = None  # None when HEAD is detached
+    override: str | None = None  # matched per-repo override pattern, if any
+    applied: tuple[str, ...] = ()  # pull settings the override changed
 
 
 def pull_blocker(repo: Path, policy: PullConfig, status: RepoStatus | None = None) -> str | None:
@@ -377,24 +401,64 @@ def pull_all(
     policy: PullConfig = PullConfig(),
     dry_run: bool = False,
     fetch_timeout: float = DEFAULT_FETCH_TIMEOUT,
+    overrides: Any = None,
+    repos_overrides: Any = None,
+    repo_overrides: Any = None,
+    repo_config: Any = None,
+    config: Any = None,
+    **_kwargs: Any,
 ) -> list[PullResult]:
+    if overrides is None:
+        overrides = (
+            repos_overrides
+            or repo_overrides
+            or repo_config
+            or (getattr(config, "repos", None) if config is not None else None)
+            or (getattr(config, "overrides", None) if config is not None else None)
+            or ()
+        )
+    if isinstance(overrides, dict):
+        overrides = _repo_overrides(overrides)
+    elif isinstance(overrides, (list, tuple)) and overrides and isinstance(overrides[0], dict):
+        overrides = _repo_overrides(list(overrides))
+    overrides = tuple(overrides or ())
+
     statuses = dict(zip(repos, repo_statuses(repos)))
-    blockers = {
-        repo: "excluded in recgit.yaml"
-        if matches_any(relative(repo, root), policy.exclude)
-        else pull_blocker(repo, policy, statuses[repo])
-        for repo in repos
-    }
+    effective_policy: dict[Path, PullConfig] = {}
+    override_info: dict[Path, tuple[str | None, tuple[str, ...]]] = {}
+    for repo in repos:
+        eff, match, applied = resolve_pull_policy(policy, overrides, repo, root)
+        effective_policy[repo] = eff
+        override_info[repo] = (match, applied)
+
+    blockers = {}
+    for repo in repos:
+        p = effective_policy[repo]
+        blockers[repo] = (
+            "excluded in recgit.yaml"
+            if matches_any(relative(repo, root), policy.exclude)
+            else pull_blocker(repo, p, statuses[repo])
+        )
     candidates = [repo for repo, reason in blockers.items() if reason is None]
-    fetch_errors = fetch_all(candidates, remote=policy.remote, timeout=fetch_timeout)
+
+    fetch_errors: dict[Path, str] = {}
+    by_remote: dict[str, list[Path]] = {}
+    for repo in candidates:
+        by_remote.setdefault(effective_policy[repo].remote, []).append(repo)
+    for remote, rs in by_remote.items():
+        fetch_errors.update(fetch_all(rs, remote=remote, timeout=fetch_timeout))
 
     results = []
     for repo in repos:
+        match, applied = override_info[repo]
         if blockers[repo] is not None:
-            results.append(PullResult(repo, PullOutcome.SKIPPED, blockers[repo]))
+            r = PullResult(repo, PullOutcome.SKIPPED, blockers[repo])
         elif repo in fetch_errors:
-            results.append(PullResult(repo, PullOutcome.FAILED, f"fetch failed: {fetch_errors[repo]}"))
+            r = PullResult(repo, PullOutcome.FAILED, f"fetch failed: {fetch_errors[repo]}")
         else:
-            results.append(fast_forward(repo, policy.remote, dry_run))
-        results[-1].branch = statuses[repo].branch
+            r = fast_forward(repo, effective_policy[repo].remote, dry_run)
+        r.branch = statuses[repo].branch
+        r.override = match
+        r.applied = applied
+        results.append(r)
     return results

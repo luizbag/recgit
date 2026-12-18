@@ -278,7 +278,19 @@ def _pull_record(r: PullResult, root: Path) -> dict:
         "outcome": r.outcome.name.lower(),
         "commits": r.commits,
         "detail": r.detail or None,
+        "override": r.override,
+        "applied": list(r.applied),
     }
+
+
+def _details_with_override(r: PullResult) -> str:
+    detail = r.detail or ""
+    if r.applied:
+        info = f"override: {', '.join(r.applied)}"
+        if r.override:
+            info = f"{info} ({r.override})"
+        detail = f"{detail}; {info}" if detail else info
+    return detail
 
 
 def _show_status(
@@ -449,7 +461,9 @@ def pull(
             raise typer.Exit()
 
     with err_console.status("Checking and fetching repos..."):
-        results = pull_all(repos, root, policy=policy, dry_run=dry_run, fetch_timeout=timeout)
+        results = pull_all(
+            repos, root, policy=policy, dry_run=dry_run, fetch_timeout=timeout, overrides=config.repos
+        )
 
     failed = any(r.outcome is PullOutcome.FAILED for r in results)
     if as_json:
@@ -478,7 +492,7 @@ def pull(
                 f"[{style[r.outcome]}]{r.outcome.value}"
                 + (f" {r.commits}" if r.commits else "")
                 + "[/]",
-                r.detail,
+                _details_with_override(r),
             ],
         ))
 
