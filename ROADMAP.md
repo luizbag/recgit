@@ -106,7 +106,7 @@ Make what exists dependable before adding more.
   it, hidden folders are skipped unless explicitly included, and both are
   documented and tested.
 
-- [ ] **Wildcard patterns in `scan.ignore` and `scan.include`** (S)
+- [x] **Wildcard patterns in `scan.ignore` and `scan.include`** (S)
   Allow glob wildcards (`*`, `?`, `**`) in ignore/include entries, not just
   plain names and paths, e.g. `**/tmp-*` or `projects/*/legacy`.
   *Done when:* patterns are matched with the same rules as `pull.exclude`,
