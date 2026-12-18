@@ -162,3 +162,47 @@ commits after it get a development version like `3.dev4+g1234abc`.
 
 This project uses [git flow](https://github.com/petervanderdoes/gitflow-avh):
 work happens on `feature/*` branches started from `develop`.
+
+### Commits and the changelog
+
+Commit messages follow [Conventional Commits](https://www.conventionalcommits.org):
+
+```
+<type>(<optional scope>)!: <summary>
+
+feat: add recgit prune
+fix(pull): skip repos with a rebase in progress
+feat!: rename pull.remote to pull.from      # ! marks a breaking change
+```
+
+| Type | Use for | In the changelog |
+|---|---|---|
+| `feat` | new behaviour | Features |
+| `fix` | bug fixes | Bug fixes |
+| `perf` | speed-ups | Performance |
+| `docs` | README, roadmap, help text | Documentation |
+| `refactor` | code changes that keep behaviour | Refactoring |
+| `revert` | undoing an earlier commit | Reverts |
+| `test`, `build`, `ci`, `chore`, `style` | everything else | left out, unless breaking |
+
+A hook rejects messages in any other format. Turn it on once per clone:
+
+```bash
+git config core.hooksPath .githooks
+```
+
+Merge commits from git flow are always accepted.
+
+[CHANGELOG.md](CHANGELOG.md) is generated from these commits by
+[git-cliff](https://git-cliff.org), configured in `pyproject.toml`. Don't
+edit it by hand. When making a release, on the `release/*` branch before
+finishing it:
+
+```bash
+uv run git-cliff --tag v2 -o CHANGELOG.md
+git commit -am "docs: update changelog for v2"
+```
+
+`uv run git-cliff -o CHANGELOG.md` refreshes the Unreleased section at any
+time. Commits from before this convention are placed by their commit ids in
+the git-cliff config.
