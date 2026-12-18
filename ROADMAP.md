@@ -57,7 +57,7 @@ Make what exists dependable before adding more.
   *Done when:* `recgit status --check && echo all clean` works in a script,
   and the exit codes are documented.
 
-- [ ] **Filters and grouping** (M)
+- [x] **Filters and grouping** (M)
   `--dirty`, `--ahead`, `--behind` and `--branch NAME` narrow the list.
   `--group` shows repos under their parent folder, instead of repeating it
   on every row.

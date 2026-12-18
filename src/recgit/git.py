@@ -9,6 +9,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from enum import Enum
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 from recgit.config import PullConfig, ScanConfig, matches_any
@@ -158,6 +159,38 @@ class RepoStatus:
         return bool(
             self.has_changes or self.ahead or self.behind or self.stashes or no_upstream
         )
+
+
+@dataclass(frozen=True)
+class RepoFilter:
+    """Which repos a command works on. The state filters (dirty, ahead,
+    behind) match a repo in any of those states; branches, glob patterns
+    like feature/*, then narrow that down. No filters match every repo."""
+
+    dirty: bool = False
+    ahead: bool = False
+    behind: bool = False
+    branches: tuple[str, ...] = ()
+
+    @property
+    def active(self) -> bool:
+        return bool(self.dirty or self.ahead or self.behind or self.branches)
+
+    def matches(self, s: RepoStatus) -> bool:
+        if self.branches and not (
+            s.branch and any(fnmatchcase(s.branch, pattern) for pattern in self.branches)
+        ):
+            return False
+        wanted = [
+            state
+            for enabled, state in (
+                (self.dirty, s.has_changes),
+                (self.ahead, s.ahead > 0),
+                (self.behind, s.behind > 0),
+            )
+            if enabled
+        ]
+        return not wanted or any(wanted)
 
 
 def repo_status(repo: Path, remote: str | None = None) -> RepoStatus:

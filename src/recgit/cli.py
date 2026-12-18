@@ -16,6 +16,7 @@ from recgit.git import (
     DEFAULT_FETCH_TIMEOUT,
     PullOutcome,
     PullResult,
+    RepoFilter,
     RepoStatus,
     fetch_all,
     find_repos,
@@ -75,6 +76,23 @@ CheckOpt = Annotated[
     typer.Option("--check", help="Exit with status 1 if any repo needs attention, 0 if all are clean."),
 ]
 
+DirtyOpt = Annotated[
+    bool, typer.Option("--dirty", help="Only repos with staged, modified, conflicted or untracked files.")
+]
+AheadOpt = Annotated[bool, typer.Option("--ahead", help="Only repos with commits to push.")]
+BehindOpt = Annotated[bool, typer.Option("--behind", help="Only repos with commits to pull.")]
+BranchFilterOpt = Annotated[
+    list[str] | None,
+    typer.Option(
+        "--branch",
+        "-b",
+        help="Only repos on this branch; patterns like 'feature/*' work; repeat for several.",
+    ),
+]
+GroupOpt = Annotated[
+    bool, typer.Option("--group", "-g", help="Show repos under their parent folder instead of repeating it.")
+]
+
 RootArg = Annotated[
     Path,
     typer.Argument(
@@ -131,6 +149,46 @@ def _table(*columns: str) -> Table:
     for col in columns:
         table.add_column(col, **COLUMNS[col])
     return table
+
+
+def _add_rows(table: Table, rows: list[tuple[Path, bool, list[str]]], root: Path, group: bool) -> None:
+    """Add (repo, bold, other cells) rows. With group, repos sit under a
+    header row for their parent folder, and only their own folder name is
+    shown; top-level repos come first, with no header."""
+    if not group:
+        for repo, bold, cells in rows:
+            name = _name(repo, root)
+            table.add_row(f"[bold]{name}[/]" if bold else name, *cells)
+        return
+
+    def split(repo: Path) -> tuple[str, str]:
+        parent, _, leaf = _name(repo, root).rpartition("/")
+        return parent, leaf
+
+    # Grouped names are short, so give the column a fixed width that keeps
+    # each on one line (up to half the screen) and let the other columns
+    # wrap. A fixed width, rather than a minimum, keeps rich from pushing
+    # the last column off the screen.
+    longest = max(
+        len(f"  {leaf}" if parent else leaf) for parent, leaf in (split(row[0]) for row in rows)
+    )
+    table.columns[0].width = min(max(longest, len("Repository")), console.width // 2)
+
+    current: str | None = None
+    for repo, bold, cells in sorted(rows, key=lambda row: split(row[0])):
+        parent, leaf = split(repo)
+        if parent != current:
+            if table.row_count:
+                table.add_section()
+            if parent:
+                table.add_row(f"[bold]{parent}/[/]", *[""] * len(cells))
+            current = parent
+        name = f"  {leaf}" if parent else leaf
+        table.add_row(f"[bold]{name}[/]" if bold else name, *cells)
+
+
+def _repo_count(shown: int, total: int, filtered: bool) -> str:
+    return f"{shown} of {total} repos match" if filtered else f"{total} repos"
 
 
 def _count(n: int, style: str) -> str:
@@ -206,6 +264,8 @@ def _show_status(
     show_all: bool,
     timeout: float = DEFAULT_FETCH_TIMEOUT,
     as_json: bool = False,
+    filt: RepoFilter = RepoFilter(),
+    group: bool = False,
 ) -> int:
     """Print the status table (or JSON) and return how many repos need
     attention."""
@@ -218,32 +278,40 @@ def _show_status(
         with err_console.status(f"Fetching {len(repos)} repos..."):
             errors = fetch_all(repos, remote=remote, timeout=timeout)
 
-    table = _table("Repository", "Branch", "Changes", "Push", "Pull", "Notes")
+    matched = [
+        (repo, s) for repo, s in zip(repos, repo_statuses(repos, remote)) if filt.matches(s)
+    ]
+    rows: list[tuple[Path, bool, list[str]]] = []
     attention = 0
-    for repo, s in zip(repos, repo_statuses(repos, remote)):
+    for repo, s in matched:
         flagged = s.needs_attention or repo in errors
         attention += flagged
         if not (flagged or show_all):
             continue
         if as_json:
             _print_json(_status_record(repo, root, s, errors.get(repo)))
-        else:
-            table.add_row(
-                f"[bold]{_name(repo, root)}[/]" if flagged else _name(repo, root),
+            continue
+        rows.append((
+            repo,
+            flagged,
+            [
                 f"[cyan]{s.branch}[/]" if s.branch else f"[magenta]detached {s.head}[/]",
                 _changes(s),
                 _count(s.ahead, "blue"),
                 _count(s.behind, "red"),
                 _notes(s, errors.get(repo)),
-            )
+            ],
+        ))
 
     if as_json:
         return attention
-    if table.row_count:
+    if rows:
+        table = _table("Repository", "Branch", "Changes", "Push", "Pull", "Notes")
+        _add_rows(table, rows, root, group)
         console.print(table)
     console.print(
-        f"[bold]{len(repos)} repos:[/] {attention} need attention, "
-        f"{len(repos) - attention} clean and in sync."
+        f"[bold]{_repo_count(len(matched), len(repos), filt.active)}:[/] {attention} need attention, "
+        f"{len(matched) - attention} clean and in sync."
     )
     if not fetch:
         console.print("[dim](Remote state not refreshed; use --fetch to check for new commits to pull.)[/]")
@@ -262,9 +330,15 @@ def status(
     timeout: TimeoutOpt = DEFAULT_FETCH_TIMEOUT,
     as_json: JsonOpt = False,
     check: CheckOpt = False,
+    dirty: DirtyOpt = False,
+    ahead: AheadOpt = False,
+    behind: BehindOpt = False,
+    branch: BranchFilterOpt = None,
+    group: GroupOpt = False,
 ) -> None:
     """Show what to commit, push or pull in every repo."""
-    attention = _show_status(root, fetch, show_all, timeout, as_json)
+    filt = RepoFilter(dirty, ahead, behind, tuple(branch or ()))
+    attention = _show_status(root, fetch, show_all, timeout, as_json, filt, group)
     if check and attention:
         raise typer.Exit(1)
 
@@ -278,9 +352,15 @@ def fetch(
     timeout: TimeoutOpt = DEFAULT_FETCH_TIMEOUT,
     as_json: JsonOpt = False,
     check: CheckOpt = False,
+    dirty: DirtyOpt = False,
+    ahead: AheadOpt = False,
+    behind: BehindOpt = False,
+    branch: BranchFilterOpt = None,
+    group: GroupOpt = False,
 ) -> None:
     """Fetch every repo, then show what to commit, push or pull (same as status --fetch)."""
-    attention = _show_status(root, fetch=True, show_all=show_all, timeout=timeout, as_json=as_json)
+    filt = RepoFilter(dirty, ahead, behind, tuple(branch or ()))
+    attention = _show_status(root, True, show_all, timeout, as_json, filt, group)
     if check and attention:
         raise typer.Exit(1)
 
@@ -301,6 +381,10 @@ def pull(
     ] = None,
     timeout: TimeoutOpt = DEFAULT_FETCH_TIMEOUT,
     as_json: JsonOpt = False,
+    dirty: DirtyOpt = False,
+    ahead: AheadOpt = False,
+    behind: BehindOpt = False,
+    group: GroupOpt = False,
 ) -> None:
     """Fast-forward every repo from origin, when that is safe.
 
@@ -310,12 +394,23 @@ def pull(
     allowed), has the remote (origin by default) that the branch tracks or
     tracks nothing, and has nothing to push. The update is a fast-forward,
     never a merge commit or rebase.
+
+    --dirty, --ahead and --behind choose repos by their state before pull
+    fetches; run `recgit fetch` first for current --behind counts.
     """
     config = _config_or_exit(root)
     policy = config.pull
     if branch:
         policy = replace(policy, branches=tuple(branch))
     repos = _repos_or_exit(root, config)
+    total = len(repos)
+    filt = RepoFilter(dirty, ahead, behind)
+    if filt.active:
+        statuses = repo_statuses(repos, policy.remote)
+        repos = [repo for repo, s in zip(repos, statuses) if filt.matches(s)]
+        if not repos:
+            err_console.print("No repos match the filters.")
+            raise typer.Exit()
 
     with err_console.status("Checking and fetching repos..."):
         results = pull_all(repos, root, policy=policy, dry_run=dry_run, fetch_timeout=timeout)
@@ -335,23 +430,28 @@ def pull(
         PullOutcome.SKIPPED: "yellow",
         PullOutcome.FAILED: "red",
     }
-    table = _table("Repository", "Branch", "Result", "Details")
     counts = {outcome: 0 for outcome in PullOutcome}
+    rows: list[tuple[Path, bool, list[str]]] = []
     for r in results:
         counts[r.outcome] += 1
-        table.add_row(
-            _name(r.path, root),
-            f"[cyan]{r.branch}[/]" if r.branch else "[magenta]detached[/]",
-            f"[{style[r.outcome]}]{r.outcome.value}"
-            + (f" {r.commits}" if r.commits else "")
-            + "[/]",
-            r.detail,
-        )
+        rows.append((
+            r.path,
+            False,
+            [
+                f"[cyan]{r.branch}[/]" if r.branch else "[magenta]detached[/]",
+                f"[{style[r.outcome]}]{r.outcome.value}"
+                + (f" {r.commits}" if r.commits else "")
+                + "[/]",
+                r.detail,
+            ],
+        ))
 
+    table = _table("Repository", "Branch", "Result", "Details")
+    _add_rows(table, rows, root, group)
     console.print(table)
     done = PullOutcome.WOULD_PULL if dry_run else PullOutcome.PULLED
     summary = (
-        f"[bold]{len(results)} repos:[/] {counts[done]} {done.value}, "
+        f"[bold]{_repo_count(len(results), total, filt.active)}:[/] {counts[done]} {done.value}, "
         f"{counts[PullOutcome.UP_TO_DATE]} up to date, {counts[PullOutcome.SKIPPED]} skipped"
     )
     if counts[PullOutcome.FAILED]:

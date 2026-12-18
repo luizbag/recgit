@@ -33,6 +33,9 @@ recgit pull -b main -b release   # choose which branches may be pulled
 recgit init                # write a recgit.yaml to customise the folder
 recgit status --json       # one JSON object per repo, for scripts
 recgit status --check      # exit 1 if any repo needs attention
+recgit status --dirty --behind    # only repos with changes or commits to pull
+recgit status -a -b 'feature/*'   # every repo on a feature branch
+recgit fetch --group       # repos under their parent folder
 ```
 
 `recgit --help` and `recgit <command> --help` list every option, and
@@ -94,6 +97,33 @@ changed in [`recgit.yaml`](#configuration-recgityaml).
 The update is `git merge --ff-only`: it never creates a merge commit or
 rebases, whatever your `pull.rebase` setting says. It doesn't update
 submodules or reinstall dependencies.
+
+### Filters and grouping
+
+These options narrow the list for `status` and `fetch`:
+
+| Option | Only repos that |
+|---|---|
+| `--dirty` | have staged, modified, conflicted or untracked files |
+| `--ahead` | have commits to push |
+| `--behind` | have commits to pull |
+| `--branch NAME`, `-b` | are on that branch; patterns like `feature/*` work, and it can be repeated |
+
+`--dirty`, `--ahead` and `--behind` together match repos in any of those
+states, and `--branch` narrows that further: `--dirty --behind -b develop`
+lists repos on `develop` that have changes or commits to pull. Clean repos
+still need `--all` to be listed, and the summary counts only the repos that
+match, as does `--check`.
+
+`fetch` fetches every repo and then filters, so `--behind` counts are
+current. `pull` takes `--dirty`, `--ahead` and `--behind` too, and leaves
+other repos alone. It chooses them before it fetches, so run `recgit fetch`
+first for current `--behind` counts. (`pull -b` keeps its own meaning: the
+branches that may be pulled.)
+
+`--group` (`-g`) shows repos under a header row for their parent folder,
+instead of repeating the folder on every row. It works with `status`,
+`fetch` and `pull`, and has no effect on `--json`.
 
 ### Exit codes
 
