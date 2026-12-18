@@ -30,9 +30,14 @@ recgit fetch --all         # also list repos that are clean and in sync
 recgit pull --dry-run      # show what pull would do, change nothing
 recgit pull                # fast-forward the repos it is safe to update
 recgit pull -b main -b release   # choose which branches may be pulled
+recgit init                # write a recgit.yaml to customise the folder
 ```
 
-`recgit --help` and `recgit <command> --help` list every option.
+`recgit --help` and `recgit <command> --help` list every option, and
+`recgit --version` shows the version.
+
+For tab completion of commands and options, run `recgit --install-completion`
+once; it supports bash, zsh, fish and PowerShell.
 
 ### `status` and `fetch`
 
@@ -51,21 +56,36 @@ Only repos that need attention are listed, unless you pass `--all`. A repo
 needs attention when it has conflicted, staged, modified or untracked files,
 commits to push or pull, stashes, or a branch with no upstream.
 
+Push and Pull are counted against the branch of the same name on `origin`
+(or on `pull.remote` from [`recgit.yaml`](#configuration-recgityaml)), and
+`fetch` fetches that remote. A repo that doesn't have that remote, or that
+branch, is counted against its own upstream. When the two differ, Notes
+says which upstream the branch tracks.
+
 `status` doesn't contact any remote, so its Pull column only knows about
 commits from your last fetch. `fetch` updates every repo first: in parallel,
 and only once per repo when several worktrees share it.
 
+Fetching never stops to ask for anything. A repo whose remote needs a
+password or passphrase that git can't get from a credential helper or
+ssh-agent, or that doesn't answer within 60 seconds (`--timeout` to
+change), gets `fetch failed` and the reason in its Notes, and the other
+repos report as usual. `pull` shows the same repo as `failed`.
+
 ### `pull`
 
 `pull` fetches origin and fast-forwards a repo only when all of these hold.
-Otherwise it skips the repo and says why.
+Otherwise it skips the repo and says why. The parts in brackets can be
+changed in [`recgit.yaml`](#configuration-recgityaml).
 
-- It is on `main` or `develop` (change this with `-b`). A detached HEAD is
-  skipped.
+- It isn't listed in `pull.exclude`.
+- It is on `main` or `develop` (`pull.branches`, or `-b` on the command
+  line). A detached HEAD is skipped.
 - No merge, rebase, cherry-pick, revert or bisect is in progress.
-- There is nothing to commit, untracked files included.
-- It has an `origin` remote, and the branch tracks `origin/<branch>` or
-  tracks nothing.
+- There is nothing to commit: no staged, modified or conflicted files, and
+  no untracked files (unless `pull.allow_untracked` is on).
+- It has an `origin` remote (`pull.remote`), and the branch tracks
+  `origin/<branch>` or tracks nothing.
 - There is nothing to push. This is checked after fetching, so a branch that
   has diverged from origin is skipped too.
 
@@ -76,11 +96,50 @@ submodules or reinstall dependencies.
 ### What gets scanned
 
 Any folder with a `.git` entry is a repo, including worktrees and repos
-nested inside other repos. These folders are never searched:
+nested inside other repos, at any depth. By default these folders are never
+searched: `node_modules`, `scratch`, and `.claude/worktrees` anywhere.
 
-- `node_modules`
-- `scratch`
-- `.claude/worktrees`
+## Configuration: `recgit.yaml`
+
+recgit looks for a `recgit.yaml` in the folder it scans. Without one it uses
+the defaults. `recgit init` writes the file with every setting, its default
+and a comment explaining it:
+
+```yaml
+scan:
+  max_depth: null        # how deep to look; a repo directly inside is depth 1
+  ignore:                # folders never searched
+    - node_modules
+    - scratch
+    - "**/.claude/worktrees"
+
+pull:
+  branches: [main, develop]   # branches pull may update (-b overrides)
+  remote: origin              # remote to pull from and compare with
+  allow_untracked: false      # pull repos that have untracked files
+  exclude: []                 # repos pull never updates
+```
+
+Every setting is optional; leave out what you don't want to change.
+
+Patterns in `scan.ignore` and `pull.exclude` work the same way:
+
+- A plain name, like `node_modules` or `legacy-*`, matches a folder of that
+  name at any depth.
+- A path, like `clients/archive`, is relative to the folder holding
+  `recgit.yaml`.
+- `**/` in front, like `**/.claude/worktrees`, matches that path at any
+  depth.
+
+Setting `scan.ignore` replaces the defaults, so keep the ones you still
+want.
+
+Some checks can't be turned off: recgit never pulls a repo with staged,
+modified or conflicted files, an operation in progress, or commits to push,
+and never does anything but fast-forward.
+
+A typo or a wrong type, such as `max_depth: two`, stops recgit with a message
+naming the setting, rather than being silently ignored.
 
 ## Development
 
@@ -92,8 +151,88 @@ uv run pytest         # run the tests
 The tests build throwaway repos in a temporary folder and keep your own git
 config out of them.
 
-The code is in `src/recgit`: `git.py` finds repos, reads their status and
-does the safe pull, and `cli.py` defines the commands and tables.
+The code is in `src/recgit`: `config.py` reads and checks `recgit.yaml`,
+`git.py` finds repos, reads their status and does the safe pull, and
+`cli.py` defines the commands and tables.
+
+Planned work is in [ROADMAP.md](ROADMAP.md).
 
 This project uses [git flow](https://github.com/petervanderdoes/gitflow-avh):
 work happens on `feature/*` branches started from `develop`.
+
+### Commits and the changelog
+
+Commit messages follow [Conventional Commits](https://www.conventionalcommits.org):
+
+```
+<type>(<optional scope>)!: <summary>
+
+feat: add recgit prune
+fix(pull): skip repos with a rebase in progress
+feat!: rename pull.remote to pull.from      # ! marks a breaking change
+```
+
+| Type | Use for | In the changelog |
+|---|---|---|
+| `feat` | new behaviour | Features |
+| `fix` | bug fixes | Bug fixes |
+| `perf` | speed-ups | Performance |
+| `docs` | README, roadmap, help text | Documentation |
+| `refactor` | code changes that keep behaviour | Refactoring |
+| `revert` | undoing an earlier commit | Reverts |
+| `test`, `build`, `ci`, `chore`, `style` | everything else | left out, unless breaking |
+
+A hook rejects messages in any other format. Turn it on once per clone:
+
+```bash
+git config core.hooksPath .githooks
+```
+
+Merge commits from git flow are always accepted.
+
+[CHANGELOG.md](CHANGELOG.md) is generated from these commits by
+[git-cliff](https://git-cliff.org), configured in `pyproject.toml`. Don't
+edit it by hand: the release script updates it, and
+`uv run git-cliff -o CHANGELOG.md` refreshes the Unreleased section at any
+time. Commits from before this convention are placed by their commit ids in
+the git-cliff config.
+
+### Versions and releases
+
+recgit follows [semantic versioning](https://semver.org): releases are
+tagged `vMAJOR.MINOR.PATCH`, and the commits since the last release decide
+the next number:
+
+| Commits since the last release | Next version |
+|---|---|
+| any breaking change (`!`) | major: 1.4.2 → 2.0.0 |
+| at least one `feat` | minor: 1.4.2 → 1.5.0 |
+| anything else | patch: 1.4.2 → 1.4.3 |
+
+`uv run git-cliff --bumped-version` shows the next version. Between
+releases, `recgit --version` shows a development version such as
+`1.4.3.dev5+g1234abc`: 5 commits after 1.4.2. Only `vX.Y.Z` tags count, so
+the original `v1` tag is ignored; `v1.0.0` marks the same commit.
+
+To release, from a clean `develop` that is up to date with origin:
+
+```bash
+scripts/release           # suggests the version and asks before releasing
+scripts/release 1.5.0     # or choose the version yourself
+```
+
+It runs a git flow release: starts `release/X.Y.Z`, regenerates
+`CHANGELOG.md` and commits it, then finishes the release, which merges into
+`main`, tags `vX.Y.Z` and merges back into `develop`. It pushes nothing and
+prints the push command at the end.
+
+Each clone needs git flow set up with the `v` tag prefix once:
+
+```bash
+git flow init -d
+git config gitflow.prefix.versiontag v
+```
+
+The features released in 1.1.0 were committed before Conventional Commits,
+so git-cliff counts them as patches: release that one as
+`scripts/release 1.1.0`.

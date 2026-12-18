@@ -3,16 +3,15 @@
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
-# Folders never searched for repos.
-SKIP_DIR_NAMES = {"node_modules", "scratch"}
-# Claude's worktrees live under <repo>/.claude/worktrees.
-SKIP_DIR_SUFFIXES = (os.path.join(".claude", "worktrees"),)
+from recgit.config import PullConfig, ScanConfig, matches_any
 
 # Files in the git dir that mean an operation is half done.
 IN_PROGRESS_MARKERS = (
@@ -24,41 +23,110 @@ IN_PROGRESS_MARKERS = (
     "BISECT_LOG",
 )
 
-DEFAULT_PULL_BRANCHES = ("main", "develop")
-
 FETCH_WORKERS = 8
+# Status reads are local and quick, so more of them can run at once.
+STATUS_WORKERS = min(32, (os.cpu_count() or 4) * 2)
+DEFAULT_FETCH_TIMEOUT = 60.0  # seconds
+
+# Git must never stop to ask for anything: recgit runs many commands at once
+# behind a spinner, where a prompt would wait forever unseen. These are
+# added to the environment of every git command.
+NO_PROMPT_ENV = {
+    # HTTPS: fail instead of asking for a username or password. Credential
+    # helpers still work.
+    "GIT_TERMINAL_PROMPT": "0",
+    # SSH: never fall back to a graphical passphrase prompt. Keys in an
+    # ssh-agent still work.
+    "SSH_ASKPASS_REQUIRE": "never",
+}
+
+_running: set[subprocess.Popen[str]] = set()
+_running_lock = threading.Lock()
 
 
 class GitError(Exception):
     """A git command failed; the message is the first line of its stderr."""
 
 
-def git(repo: Path, *args: str) -> str:
-    result = subprocess.run(
+def git(repo: Path, *args: str, timeout: float | None = None) -> str:
+    """Run git in repo and return its output, raising GitError on failure.
+
+    Git runs in a session of its own, with no terminal and no stdin, so
+    neither git nor ssh can prompt: anything that needs input fails at once.
+    After timeout seconds the whole process group (git and its ssh) is
+    killed."""
+    proc = subprocess.Popen(
         ["git", "-C", str(repo), *args],
-        capture_output=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
+        env={**os.environ, **NO_PROMPT_ENV},
+        start_new_session=True,
     )
-    if result.returncode != 0:
-        lines = result.stderr.strip().splitlines()
-        raise GitError(lines[0] if lines else f"git {args[0]} exited {result.returncode}")
-    return result.stdout.rstrip("\n")
+    with _running_lock:
+        _running.add(proc)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _kill(proc)
+        proc.communicate()
+        raise GitError(f"timed out after {timeout:g}s") from None
+    finally:
+        with _running_lock:
+            _running.discard(proc)
+    if proc.returncode != 0:
+        raise GitError(_explain(err) or f"git {args[0]} exited {proc.returncode}")
+    return out.rstrip("\n")
 
 
-def find_repos(root: Path) -> list[Path]:
+def _explain(stderr: str) -> str:
+    """The most useful line of git's stderr."""
+    lines = [line.strip() for line in stderr.strip().splitlines() if line.strip()]
+    if any("terminal prompts disabled" in line for line in lines):
+        return "needs a username and password (set up a credential helper or use SSH)"
+    return lines[0] if lines else ""
+
+
+def _kill(proc: subprocess.Popen[str]) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+def kill_running() -> None:
+    """Kill every git command still running, e.g. when the user presses
+    Ctrl-C: they run in sessions of their own, so the terminal's interrupt
+    doesn't reach them."""
+    with _running_lock:
+        procs = list(_running)
+    for proc in procs:
+        _kill(proc)
+
+
+def relative(path: Path, root: Path) -> str:
+    """path relative to root with / separators, "." for root itself."""
+    return path.relative_to(root).as_posix()
+
+
+def find_repos(root: Path, scan: ScanConfig = ScanConfig()) -> list[Path]:
     """Every folder under root with a .git entry (a directory for clones, a
-    file for worktrees), however deeply nested, skipping node_modules,
-    scratch folders and Claude's worktrees."""
+    file for worktrees), down to scan.max_depth and skipping folders that
+    match scan.ignore."""
     repos = []
     for dirpath, dirnames, filenames in os.walk(root):
+        here = Path(dirpath)
         if ".git" in dirnames or ".git" in filenames:
-            repos.append(Path(dirpath))
+            repos.append(here)
+        depth = len(here.relative_to(root).parts)
+        if scan.max_depth is not None and depth >= scan.max_depth:
+            dirnames[:] = []
+            continue
         dirnames[:] = [
             d
             for d in dirnames
-            if d != ".git"
-            and d not in SKIP_DIR_NAMES
-            and not os.path.join(dirpath, d).endswith(SKIP_DIR_SUFFIXES)
+            if d != ".git" and not matches_any(relative(here / d, root), scan.ignore)
         ]
     return sorted(repos)
 
@@ -68,7 +136,10 @@ class RepoStatus:
     path: Path
     branch: str | None  # None when HEAD is detached
     head: str  # short commit id
-    upstream: str | None
+    upstream: str | None  # the branch's upstream in git config
+    # What ahead and behind are counted against: <remote>/<branch> when a
+    # remote was asked for and that branch exists, otherwise the upstream.
+    compared_with: str | None = None
     ahead: int = 0
     behind: int = 0
     staged: int = 0
@@ -83,13 +154,16 @@ class RepoStatus:
 
     @property
     def needs_attention(self) -> bool:
-        no_upstream = self.branch is not None and self.upstream is None
+        no_upstream = self.branch is not None and self.compared_with is None
         return bool(
             self.has_changes or self.ahead or self.behind or self.stashes or no_upstream
         )
 
 
-def repo_status(repo: Path) -> RepoStatus:
+def repo_status(repo: Path, remote: str | None = None) -> RepoStatus:
+    """Read a repo's branch, changes and stashes. With remote, ahead and
+    behind are counted against <remote>/<branch> when it exists, whatever
+    the branch's upstream is; otherwise against the upstream."""
     out = git(repo, "status", "--porcelain=v2", "--branch")
     branch: str | None = None
     head = ""
@@ -116,12 +190,25 @@ def repo_status(repo: Path) -> RepoStatus:
         elif line.startswith("? "):
             untracked += 1
 
+    compared_with = upstream
+    if remote and branch and upstream != f"{remote}/{branch}":
+        target = f"{remote}/{branch}"
+        try:
+            git(repo, "rev-parse", "--verify", "--quiet", f"refs/remotes/{target}")
+        except GitError:
+            pass  # no such branch on that remote: keep the upstream's counts
+        else:
+            counts = git(repo, "rev-list", "--left-right", "--count", f"HEAD...{target}")
+            ahead, behind = map(int, counts.split())
+            compared_with = target
+
     stash_list = git(repo, "stash", "list")
     return RepoStatus(
         path=repo,
         branch=branch,
         head=head,
         upstream=upstream,
+        compared_with=compared_with,
         ahead=ahead,
         behind=behind,
         staged=staged,
@@ -132,11 +219,21 @@ def repo_status(repo: Path) -> RepoStatus:
     )
 
 
-def fetch_all(repos: list[Path], remote: str | None = None) -> dict[Path, str]:
-    """Fetch every repo in parallel. Worktrees share their main repo's
+def repo_statuses(repos: list[Path], remote: str | None = None) -> list[RepoStatus]:
+    """repo_status for every repo, read in parallel, in the same order."""
+    with ThreadPoolExecutor(max_workers=STATUS_WORKERS) as pool:
+        return list(pool.map(lambda repo: repo_status(repo, remote), repos))
+
+
+def fetch_all(
+    repos: list[Path], remote: str | None = None, timeout: float = DEFAULT_FETCH_TIMEOUT
+) -> dict[Path, str]:
+    """Fetch every repo in parallel: remote in the repos that have it, git's
+    default remote in the others. Worktrees share their main repo's
     object store, so each shared git dir is fetched only once: fetching it
-    twice at the same time fails on a lock. Returns {repo: error} for the
-    fetches that failed."""
+    twice at the same time fails on a lock. A fetch taking longer than
+    timeout seconds is stopped. Returns {repo: error} for the fetches that
+    failed."""
     by_common_dir: dict[str, Path] = {}
     for repo in repos:
         try:
@@ -145,17 +242,24 @@ def fetch_all(repos: list[Path], remote: str | None = None) -> dict[Path, str]:
             common = str(repo)
         by_common_dir.setdefault(common, repo)
 
-    args = ["fetch", "--quiet", "--prune"] + ([remote] if remote else [])
-
     def fetch(repo: Path) -> tuple[Path, str | None]:
+        # Fetch the asked-for remote when the repo has it; otherwise git's
+        # default (the branch's upstream remote, or origin).
+        args = ["fetch", "--quiet", "--prune"]
         try:
-            git(repo, *args)
+            if remote and remote in git(repo, "remote").split():
+                args.append(remote)
+            git(repo, *args, timeout=timeout)
             return repo, None
         except GitError as e:
             return repo, str(e)
 
     with ThreadPoolExecutor(max_workers=FETCH_WORKERS) as pool:
-        results = pool.map(fetch, by_common_dir.values())
+        try:
+            results = list(pool.map(fetch, by_common_dir.values()))
+        except KeyboardInterrupt:
+            kill_running()
+            raise
     return {repo: err for repo, err in results if err}
 
 
@@ -176,40 +280,42 @@ class PullResult:
     branch: str | None = None  # None when HEAD is detached
 
 
-def pull_blocker(repo: Path, branches: tuple[str, ...], status: RepoStatus | None = None) -> str | None:
+def pull_blocker(repo: Path, policy: PullConfig, status: RepoStatus | None = None) -> str | None:
     """Why this repo must not be pulled, judged without contacting the
     remote, or None if it may be."""
     status = status or repo_status(repo)
-    if status.branch not in branches:
+    if status.branch not in policy.branches:
         current = status.branch or f"detached HEAD at {status.head}"
-        return f"on {current}, not {' or '.join(branches)}"
+        return f"on {current}, not {' or '.join(policy.branches)}"
 
     git_dir = Path(git(repo, "rev-parse", "--absolute-git-dir"))
     for marker in IN_PROGRESS_MARKERS:
         if (git_dir / marker).exists():
             return f"operation in progress ({marker})"
 
-    if status.has_changes:
+    if status.staged or status.modified or status.conflicted:
         return "has changes to commit"
+    if status.untracked and not policy.allow_untracked:
+        return "has untracked files"
 
     try:
-        git(repo, "remote", "get-url", "origin")
+        git(repo, "remote", "get-url", policy.remote)
     except GitError:
-        return "no origin remote"
+        return f"no {policy.remote} remote"
 
-    expected = f"origin/{status.branch}"
+    expected = f"{policy.remote}/{status.branch}"
     if status.upstream is not None and status.upstream != expected:
         return f"tracks {status.upstream}, not {expected}"
 
     return None
 
 
-def fast_forward(repo: Path, dry_run: bool) -> PullResult:
-    """Fast-forward the current branch to origin/<branch>, after the repo
-    passed pull_blocker and origin was fetched. Never merges or rebases,
+def fast_forward(repo: Path, remote: str, dry_run: bool) -> PullResult:
+    """Fast-forward the current branch to <remote>/<branch>, after the repo
+    passed pull_blocker and the remote was fetched. Never merges or rebases,
     whatever pull.rebase says, and skips the repo if it has commits to push."""
     branch = git(repo, "symbolic-ref", "--short", "HEAD")
-    target = f"origin/{branch}"
+    target = f"{remote}/{branch}"
     try:
         git(repo, "rev-parse", "--verify", "--quiet", f"refs/remotes/{target}")
     except GitError:
@@ -234,13 +340,20 @@ def fast_forward(repo: Path, dry_run: bool) -> PullResult:
 
 def pull_all(
     repos: list[Path],
-    branches: tuple[str, ...] = DEFAULT_PULL_BRANCHES,
+    root: Path,
+    policy: PullConfig = PullConfig(),
     dry_run: bool = False,
+    fetch_timeout: float = DEFAULT_FETCH_TIMEOUT,
 ) -> list[PullResult]:
-    statuses = {repo: repo_status(repo) for repo in repos}
-    blockers = {repo: pull_blocker(repo, branches, statuses[repo]) for repo in repos}
+    statuses = dict(zip(repos, repo_statuses(repos)))
+    blockers = {
+        repo: "excluded in recgit.yaml"
+        if matches_any(relative(repo, root), policy.exclude)
+        else pull_blocker(repo, policy, statuses[repo])
+        for repo in repos
+    }
     candidates = [repo for repo, reason in blockers.items() if reason is None]
-    fetch_errors = fetch_all(candidates, remote="origin")
+    fetch_errors = fetch_all(candidates, remote=policy.remote, timeout=fetch_timeout)
 
     results = []
     for repo in repos:
@@ -249,6 +362,6 @@ def pull_all(
         elif repo in fetch_errors:
             results.append(PullResult(repo, PullOutcome.FAILED, f"fetch failed: {fetch_errors[repo]}"))
         else:
-            results.append(fast_forward(repo, dry_run))
+            results.append(fast_forward(repo, policy.remote, dry_run))
         results[-1].branch = statuses[repo].branch
     return results
