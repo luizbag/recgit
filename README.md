@@ -36,6 +36,7 @@ recgit status --check      # exit 1 if any repo needs attention
 recgit status --dirty --behind    # only repos with changes or commits to pull
 recgit status -a -b 'feature/*'   # every repo on a feature branch
 recgit fetch --group       # repos under their parent folder
+recgit status -q           # one line, e.g. "3 dirty · 2 to push", for a prompt
 ```
 
 `recgit --help` and `recgit <command> --help` list every option, and
@@ -124,6 +125,20 @@ branches that may be pulled.)
 `--group` (`-g`) shows repos under a header row for their parent folder,
 instead of repeating the folder on every row. It works with `status`,
 `fetch` and `pull`, and has no effect on `--json`.
+
+### One-line summary
+
+`recgit status -q` prints a single line counting the repos that need
+attention, or nothing when all are clean, for a shell prompt or status bar:
+
+```
+3 dirty · 2 to push · 5 to pull · 1 no upstream · 1 stashed
+```
+
+Only the parts that apply are shown. It doesn't fetch (add `--fetch` if you
+want it to, which adds `fetch failed` counts), prints no `Using recgit.yaml`
+message, and works with the filters and `--check`. On 400 repos it takes
+about a second.
 
 ### Exit codes
 

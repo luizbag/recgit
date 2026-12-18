@@ -64,7 +64,7 @@ Make what exists dependable before adding more.
   *Done when:* the filters combine (`--dirty --behind` means either), work
   for `status`, `fetch` and `pull`, and grouping fits in 80 columns.
 
-- [ ] **One-line summary** (S)
+- [x] **One-line summary** (S)
   `recgit status -q` prints a single line, e.g. `3 dirty · 2 to push · 5 to
   pull`, or nothing when all is clean, for a shell prompt or status bar.
   *Done when:* it runs without fetching and stays quick on large folders.

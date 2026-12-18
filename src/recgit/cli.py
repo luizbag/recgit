@@ -93,6 +93,15 @@ GroupOpt = Annotated[
     bool, typer.Option("--group", "-g", help="Show repos under their parent folder instead of repeating it.")
 ]
 
+QuietOpt = Annotated[
+    bool,
+    typer.Option(
+        "--quiet",
+        "-q",
+        help="Print one summary line, e.g. '3 dirty · 2 to push', or nothing when all is clean.",
+    ),
+]
+
 RootArg = Annotated[
     Path,
     typer.Argument(
@@ -104,13 +113,13 @@ RootArg = Annotated[
 ]
 
 
-def _config_or_exit(root: Path) -> Config:
+def _config_or_exit(root: Path, quiet: bool = False) -> Config:
     try:
         config = load_config(root)
     except ConfigError as e:
         err_console.print(f"[red]Invalid config:[/] {e}")
         raise typer.Exit(2) from e
-    if config.path:
+    if config.path and not quiet:
         err_console.print(f"[dim]Using {config.path}[/]")
     return config
 
@@ -185,6 +194,20 @@ def _add_rows(table: Table, rows: list[tuple[Path, bool, list[str]]], root: Path
             current = parent
         name = f"  {leaf}" if parent else leaf
         table.add_row(f"[bold]{name}[/]" if bold else name, *cells)
+
+
+def _one_line(statuses: list[RepoStatus], errors: dict[Path, str]) -> str:
+    """'3 dirty · 2 to push · 5 to pull', counting repos; empty when none
+    needs attention."""
+    counts = [
+        (sum(s.has_changes for s in statuses), "dirty"),
+        (sum(s.ahead > 0 for s in statuses), "to push"),
+        (sum(s.behind > 0 for s in statuses), "to pull"),
+        (sum(s.branch is not None and s.compared_with is None for s in statuses), "no upstream"),
+        (sum(s.stashes > 0 for s in statuses), "stashed"),
+        (len(errors), "fetch failed"),
+    ]
+    return " · ".join(f"{n} {label}" for n, label in counts if n)
 
 
 def _repo_count(shown: int, total: int, filtered: bool) -> str:
@@ -266,10 +289,14 @@ def _show_status(
     as_json: bool = False,
     filt: RepoFilter = RepoFilter(),
     group: bool = False,
+    quiet: bool = False,
 ) -> int:
-    """Print the status table (or JSON) and return how many repos need
-    attention."""
-    config = _config_or_exit(root)
+    """Print the status table (or JSON, or one summary line) and return how
+    many repos need attention."""
+    if quiet and as_json:
+        err_console.print("[red]--quiet and --json can't be used together.[/]")
+        raise typer.Exit(2)
+    config = _config_or_exit(root, quiet)
     remote = config.pull.remote
     repos = _repos_or_exit(root, config)
 
@@ -281,6 +308,13 @@ def _show_status(
     matched = [
         (repo, s) for repo, s in zip(repos, repo_statuses(repos, remote)) if filt.matches(s)
     ]
+    if quiet:
+        matched_repos = {repo for repo, _ in matched}
+        matched_errors = {repo: e for repo, e in errors.items() if repo in matched_repos}
+        line = _one_line([s for _, s in matched], matched_errors)
+        if line:
+            typer.echo(line)
+        return sum(s.needs_attention or repo in matched_errors for repo, s in matched)
     rows: list[tuple[Path, bool, list[str]]] = []
     attention = 0
     for repo, s in matched:
@@ -335,10 +369,11 @@ def status(
     behind: BehindOpt = False,
     branch: BranchFilterOpt = None,
     group: GroupOpt = False,
+    quiet: QuietOpt = False,
 ) -> None:
     """Show what to commit, push or pull in every repo."""
     filt = RepoFilter(dirty, ahead, behind, tuple(branch or ()))
-    attention = _show_status(root, fetch, show_all, timeout, as_json, filt, group)
+    attention = _show_status(root, fetch, show_all, timeout, as_json, filt, group, quiet)
     if check and attention:
         raise typer.Exit(1)
 
@@ -357,10 +392,11 @@ def fetch(
     behind: BehindOpt = False,
     branch: BranchFilterOpt = None,
     group: GroupOpt = False,
+    quiet: QuietOpt = False,
 ) -> None:
     """Fetch every repo, then show what to commit, push or pull (same as status --fetch)."""
     filt = RepoFilter(dirty, ahead, behind, tuple(branch or ()))
-    attention = _show_status(root, True, show_all, timeout, as_json, filt, group)
+    attention = _show_status(root, True, show_all, timeout, as_json, filt, group, quiet)
     if check and attention:
         raise typer.Exit(1)
 

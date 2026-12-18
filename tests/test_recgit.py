@@ -823,3 +823,44 @@ def test_group_fits_80_columns(mixed, monkeypatch):
         widths = [len(line) for line in result.stdout.splitlines()]
         assert max(widths) <= 80, result.stdout
         assert "and-a-repository-with-one-too" in result.stdout
+
+
+# --- one-line summary -----------------------------------------------------------
+
+
+def test_quiet_prints_one_line(mixed, cli):
+    (mixed / CONFIG_FILE).write_text("scan:\n  max_depth: 3\n")
+    result = cli("status", "-q", str(mixed))
+    assert result.exit_code == 0, result.output
+    # team/dirty has changes, team/ahead a commit to push, behind a commit
+    # to pull; feat and clean need no attention.
+    assert result.stdout == "1 dirty · 1 to push · 1 to pull\n"
+    assert result.stderr == ""  # no "Using recgit.yaml" in a prompt
+
+
+def test_quiet_prints_nothing_when_clean(origin, root, cli):
+    origin.clone(root / "repo")
+    result = cli("status", "-q", "--check", str(root))
+    assert (result.exit_code, result.stdout) == (0, "")
+
+
+def test_quiet_counts_what_check_counts(origin, root, cli):
+    repo = origin.clone(root / "repo")
+    (repo / "f").write_text("stash me\n")
+    run(repo, "stash", "--quiet")
+    local = origin.clone(root / "local")
+    run(local, "checkout", "--quiet", "-b", "mine")
+    result = cli("status", "-q", "--check", str(root))
+    assert result.exit_code == 1
+    assert result.stdout == "1 no upstream · 1 stashed\n"
+
+
+def test_quiet_with_filters_and_fetch_errors(mixed, cli):
+    stuck = mixed / "team" / "dirty"
+    run(stuck, "remote", "set-url", "origin", "ext::sh -c sleep% 30")
+    result = cli("fetch", "-q", "--dirty", "-t", "1", str(mixed))
+    assert result.stdout == "1 dirty · 1 fetch failed\n"
+
+
+def test_quiet_and_json_conflict(root, cli):
+    assert cli("status", "-q", "--json", str(root)).exit_code == 2
