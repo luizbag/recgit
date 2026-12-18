@@ -32,6 +32,7 @@ recgit pull                # fast-forward the repos it is safe to update
 recgit pull -b main -b release   # choose which branches may be pulled
 recgit init                # write a recgit.yaml to customise the folder
 recgit status --json       # one JSON object per repo, for scripts
+recgit status --check      # exit 1 if any repo needs attention
 ```
 
 `recgit --help` and `recgit <command> --help` list every option, and
@@ -93,6 +94,21 @@ changed in [`recgit.yaml`](#configuration-recgityaml).
 The update is `git merge --ff-only`: it never creates a merge commit or
 rebases, whatever your `pull.rebase` setting says. It doesn't update
 submodules or reinstall dependencies.
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | done; with `--check`, every repo is clean and in sync |
+| 1 | with `--check`, at least one repo needs attention; for `pull`, at least one repo failed |
+| 2 | invalid `recgit.yaml` or command-line options |
+
+`status --check` and `fetch --check` still print the table, or JSON with
+`--json`:
+
+```bash
+recgit status --check > /dev/null && echo "all clean"
+```
 
 ### JSON output
 

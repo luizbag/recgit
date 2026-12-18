@@ -664,3 +664,33 @@ def test_json_with_no_repos_prints_nothing_on_stdout(root, cli):
     assert result.exit_code == 0
     assert result.stdout == ""
     assert "No git repos found" in result.stderr
+
+
+# --- exit codes -----------------------------------------------------------------
+
+
+def test_check_exits_1_only_when_something_needs_attention(origin, root, cli):
+    repo = origin.clone(root / "repo")
+    assert cli("status", "--check", str(root)).exit_code == 0
+    assert cli("status", str(root)).exit_code == 0
+
+    (repo / "new").write_text("x\n")
+    assert cli("status", "--check", str(root)).exit_code == 1
+    assert cli("status", "--check", "--json", str(root)).exit_code == 1
+    assert cli("status", str(root)).exit_code == 0  # without --check, still 0
+    (repo / "new").unlink()
+
+    origin.advance(1)
+    assert cli("status", "--check", str(root)).exit_code == 0  # not fetched yet
+    assert cli("fetch", "--check", str(root)).exit_code == 1
+
+
+def test_check_counts_a_failed_fetch(origin, root, cli):
+    stuck = origin.clone(root / "stuck")
+    run(stuck, "remote", "set-url", "origin", "ext::sh -c sleep% 30")
+    assert cli("fetch", "--check", "-t", "1", str(root)).exit_code == 1
+
+
+def test_invalid_config_exits_2(root, cli):
+    (root / CONFIG_FILE).write_text("nope: 1\n")
+    assert cli("status", "--check", str(root)).exit_code == 2

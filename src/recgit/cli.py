@@ -70,6 +70,11 @@ JsonOpt = Annotated[
     typer.Option("--json", help="Print one JSON object per repo (JSON Lines) instead of a table."),
 ]
 
+CheckOpt = Annotated[
+    bool,
+    typer.Option("--check", help="Exit with status 1 if any repo needs attention, 0 if all are clean."),
+]
+
 RootArg = Annotated[
     Path,
     typer.Argument(
@@ -201,7 +206,9 @@ def _show_status(
     show_all: bool,
     timeout: float = DEFAULT_FETCH_TIMEOUT,
     as_json: bool = False,
-) -> None:
+) -> int:
+    """Print the status table (or JSON) and return how many repos need
+    attention."""
     config = _config_or_exit(root)
     remote = config.pull.remote
     repos = _repos_or_exit(root, config)
@@ -231,7 +238,7 @@ def _show_status(
             )
 
     if as_json:
-        return
+        return attention
     if table.row_count:
         console.print(table)
     console.print(
@@ -240,6 +247,7 @@ def _show_status(
     )
     if not fetch:
         console.print("[dim](Remote state not refreshed; use --fetch to check for new commits to pull.)[/]")
+    return attention
 
 
 @app.command()
@@ -253,9 +261,12 @@ def status(
     ] = False,
     timeout: TimeoutOpt = DEFAULT_FETCH_TIMEOUT,
     as_json: JsonOpt = False,
+    check: CheckOpt = False,
 ) -> None:
     """Show what to commit, push or pull in every repo."""
-    _show_status(root, fetch, show_all, timeout, as_json)
+    attention = _show_status(root, fetch, show_all, timeout, as_json)
+    if check and attention:
+        raise typer.Exit(1)
 
 
 @app.command()
@@ -266,9 +277,12 @@ def fetch(
     ] = False,
     timeout: TimeoutOpt = DEFAULT_FETCH_TIMEOUT,
     as_json: JsonOpt = False,
+    check: CheckOpt = False,
 ) -> None:
     """Fetch every repo, then show what to commit, push or pull (same as status --fetch)."""
-    _show_status(root, fetch=True, show_all=show_all, timeout=timeout, as_json=as_json)
+    attention = _show_status(root, fetch=True, show_all=show_all, timeout=timeout, as_json=as_json)
+    if check and attention:
+        raise typer.Exit(1)
 
 
 @app.command()

@@ -51,7 +51,7 @@ Make what exists dependable before adding more.
   *Done when:* the output parses with `jq`, and its shape is covered by
   tests and documented in the README.
 
-- [ ] **Meaningful exit codes** (S)
+- [x] **Meaningful exit codes** (S)
   `recgit status --check` exits 1 when any repo needs attention, and 0 when
   everything is clean and in sync. `pull` already exits 1 on failures.
   *Done when:* `recgit status --check && echo all clean` works in a script,
