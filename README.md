@@ -208,15 +208,28 @@ scan:
     - node_modules
     - scratch
     - "**/.claude/worktrees"
+  include: []            # folders to search; empty means everything not ignored
 
 pull:
   branches: [main, develop]   # branches pull may update (-b overrides)
   remote: origin              # remote to pull from and compare with
   allow_untracked: false      # pull repos that have untracked files
   exclude: []                 # repos pull never updates
+  hooks: []                   # post-pull commands, run when matching files changed
+  submodules: false           # run `git submodule update --init --recursive` after a pull
+
+repos: []  # per-repo pull overrides, matched like pull.exclude:
+#  - match: team/legacy
+#    pull:
+#      branches: [master]
+#      allow_untracked: true
 ```
 
 Every setting is optional; leave out what you don't want to change.
+
+Defaults can also come from a global file at `~/.config/recgit/config.yaml`,
+which the folder's `recgit.yaml` overrides setting by setting. Run
+`recgit config` to see the effective settings and where each came from.
 
 Patterns in `scan.ignore` and `pull.exclude` work the same way:
 
@@ -229,6 +242,11 @@ Patterns in `scan.ignore` and `pull.exclude` work the same way:
 
 Setting `scan.ignore` replaces the defaults, so keep the ones you still
 want.
+
+Post-pull hooks: entries in `pull.hooks` (or top-level `hooks`) run a
+command after a successful pull when any of its `files` patterns match a
+file changed in the pulled commits. A failing hook is reported but doesn't
+undo the pull, and hooks never run on a dry run.
 
 Some checks can't be turned off: recgit never pulls a repo with staged,
 modified or conflicted files, an operation in progress, or commits to push,

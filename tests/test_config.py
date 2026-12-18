@@ -118,6 +118,6 @@ def test_path_matches(path, pattern, expected):
 
 def test_template_is_valid_yaml_with_comments_for_every_setting():
     data = yaml.safe_load(TEMPLATE)
-    assert set(data) == {"scan", "pull"}
+    assert set(data) == {"scan", "pull", "repos"}
     for key in ("max_depth", "ignore", "branches", "remote", "allow_untracked", "exclude"):
         assert f"  {key}:" in TEMPLATE

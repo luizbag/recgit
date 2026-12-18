@@ -278,7 +278,28 @@ def _pull_record(r: PullResult, root: Path) -> dict:
         "outcome": r.outcome.name.lower(),
         "commits": r.commits,
         "detail": r.detail or None,
+        "override": r.override,
+        "applied": list(r.applied),
+        "hook_error": r.hook_error,
+        "hook": r.hook,
+        "hooks_failed": r.hooks_failed,
+        "submodule_error": r.submodule_error,
+        "submodules_failed": r.submodules_failed,
     }
+
+
+def _details_with_override(r: PullResult) -> str:
+    detail = r.detail or ""
+    if r.applied:
+        info = f"override: {', '.join(r.applied)}"
+        if r.override:
+            info = f"{info} ({r.override})"
+        detail = f"{detail}; {info}" if detail else info
+    if r.hook_error:
+        detail = f"{detail}; hook failed: {r.hook_error}" if detail else f"hook failed: {r.hook_error}"
+    if r.submodule_error:
+        detail = f"{detail}; submodule update failed: {r.submodule_error}" if detail else f"submodule update failed: {r.submodule_error}"
+    return detail
 
 
 def _show_status(
@@ -449,7 +470,9 @@ def pull(
             raise typer.Exit()
 
     with err_console.status("Checking and fetching repos..."):
-        results = pull_all(repos, root, policy=policy, dry_run=dry_run, fetch_timeout=timeout)
+        results = pull_all(
+            repos, root, policy=policy, dry_run=dry_run, fetch_timeout=timeout, overrides=config.repos
+        )
 
     failed = any(r.outcome is PullOutcome.FAILED for r in results)
     if as_json:
@@ -478,7 +501,7 @@ def pull(
                 f"[{style[r.outcome]}]{r.outcome.value}"
                 + (f" {r.commits}" if r.commits else "")
                 + "[/]",
-                r.detail,
+                _details_with_override(r),
             ],
         ))
 
@@ -509,3 +532,26 @@ def init(
         raise typer.Exit(1)
     path.write_text(TEMPLATE)
     console.print(f"Wrote {path}")
+
+
+@app.command()
+def config(root: RootArg = Path(".")) -> None:
+    """Show the settings in effect for a folder and where each came from."""
+    cfg = _config_or_exit(root)
+    table = Table(box=box.ROUNDED, header_style="bold")
+    table.add_column("Setting")
+    table.add_column("Value", overflow="fold")
+    table.add_column("Source")
+    rows = [
+        ("scan.max_depth", cfg.scan.max_depth, cfg.sources.get("scan.max_depth", "default")),
+        ("scan.ignore", cfg.scan.ignore, cfg.sources.get("scan.ignore", "default")),
+        ("pull.branches", cfg.pull.branches, cfg.sources.get("pull.branches", "default")),
+        ("pull.remote", cfg.pull.remote, cfg.sources.get("pull.remote", "default")),
+        ("pull.allow_untracked", cfg.pull.allow_untracked, cfg.sources.get("pull.allow_untracked", "default")),
+        ("pull.exclude", cfg.pull.exclude, cfg.sources.get("pull.exclude", "default")),
+        ("pull.hooks", cfg.pull.hooks, cfg.sources.get("pull.hooks", "default")),
+        ("repos", cfg.repos, cfg.sources.get("repos", "default")),
+    ]
+    for setting, value, source in rows:
+        table.add_row(setting, repr(value), source)
+    console.print(table)
