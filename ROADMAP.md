@@ -24,7 +24,7 @@ Make what exists dependable before adding more.
   shows up as a `fetch failed` row with the reason, and the other repos
   still report.
 
-- [ ] **Parallel status reads** (S)
+- [x] **Parallel status reads** (S)
   Reading each repo's status runs one repo at a time; fetch is already
   parallel. Read statuses in parallel too, keeping the output order sorted.
   *Done when:* `recgit status` on 100 repos is several times faster, and the

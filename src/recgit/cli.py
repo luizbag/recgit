@@ -17,7 +17,7 @@ from recgit.git import (
     fetch_all,
     find_repos,
     pull_all,
-    repo_status,
+    repo_statuses,
 )
 
 app = typer.Typer(
@@ -135,8 +135,7 @@ def _show_status(root: Path, fetch: bool, show_all: bool, timeout: float = DEFAU
 
     table = _table("Repository", "Branch", "Changes", "Push", "Pull", "Notes")
     attention = 0
-    for repo in repos:
-        s = repo_status(repo)
+    for repo, s in zip(repos, repo_statuses(repos)):
         flagged = s.needs_attention or repo in errors
         attention += flagged
         if flagged or show_all:

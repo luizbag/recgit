@@ -24,6 +24,8 @@ IN_PROGRESS_MARKERS = (
 )
 
 FETCH_WORKERS = 8
+# Status reads are local and quick, so more of them can run at once.
+STATUS_WORKERS = min(32, (os.cpu_count() or 4) * 2)
 DEFAULT_FETCH_TIMEOUT = 60.0  # seconds
 
 # Git must never stop to ask for anything: recgit runs many commands at once
@@ -198,6 +200,12 @@ def repo_status(repo: Path) -> RepoStatus:
     )
 
 
+def repo_statuses(repos: list[Path]) -> list[RepoStatus]:
+    """repo_status for every repo, read in parallel, in the same order."""
+    with ThreadPoolExecutor(max_workers=STATUS_WORKERS) as pool:
+        return list(pool.map(repo_status, repos))
+
+
 def fetch_all(
     repos: list[Path], remote: str | None = None, timeout: float = DEFAULT_FETCH_TIMEOUT
 ) -> dict[Path, str]:
@@ -314,7 +322,7 @@ def pull_all(
     dry_run: bool = False,
     fetch_timeout: float = DEFAULT_FETCH_TIMEOUT,
 ) -> list[PullResult]:
-    statuses = {repo: repo_status(repo) for repo in repos}
+    statuses = dict(zip(repos, repo_statuses(repos)))
     blockers = {
         repo: "excluded in recgit.yaml"
         if matches_any(relative(repo, root), policy.exclude)
