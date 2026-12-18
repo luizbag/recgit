@@ -139,5 +139,7 @@ The code is in `src/recgit`: `config.py` reads and checks `recgit.yaml`,
 `git.py` finds repos, reads their status and does the safe pull, and
 `cli.py` defines the commands and tables.
 
+Planned work is in [ROADMAP.md](ROADMAP.md).
+
 This project uses [git flow](https://github.com/petervanderdoes/gitflow-avh):
 work happens on `feature/*` branches started from `develop`.
